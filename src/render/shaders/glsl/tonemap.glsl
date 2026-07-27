@@ -41,9 +41,27 @@ const mat3 ICtCpPQInv = mat3(                                                //
 // ) / 4096.0);
 // const mat3 ICtCpHLGInv = inverse(ICtCpHLG);
 
+// Bounds the signal to the destination's peak without touching the low end.
+//
+// The intermediate this runs in is extended-range: a colour outside the destination primaries is
+// represented by a negative component, and BT.2020 content in a BT.709 work buffer is full of
+// them - BT.2020 red is (1.6605, -0.1246, -0.0182) there. Clamping to 0 zeroes those, which
+// silently collapses the whole wide gamut to the work buffer's primaries. Only the high end
+// needs bounding here; anything out of gamut is resolved when the colour is converted into the
+// output primaries and encoded.
+vec4 limitToPeak(vec4 color, float dstMaxLuminance) {
+    return vec4(min(color.rgb, vec3(dstMaxLuminance)), color[3]);
+}
+
 vec4 tonemap(vec4 color, mat3 dstXYZ, float maxLuminance, float dstMaxLuminance, float dstRefLuminance, float srcRefLuminance, int tonemapMode) {
-    if (maxLuminance < dstMaxLuminance * 1.01 || tonemapMode == 2)
-        return vec4(clamp(color.rgb, vec3(0.0), vec3(dstMaxLuminance)), color[3]);
+    // The source already fits inside the display's range, so there is nothing to compress and
+    // nothing to bound: no pixel can exceed a peak the content itself does not reach.
+    if (maxLuminance < dstMaxLuminance * 1.01)
+        return color;
+
+    // tonemap = clamp: clip highlights instead of rolling them off.
+    if (tonemapMode == 2)
+        return limitToPeak(color, dstMaxLuminance);
 
     mat3  toLMS   = BT2020toLMS * dstXYZ;
     mat3  fromLMS = inverse(dstXYZ) * LMStoBT2020;
@@ -77,5 +95,5 @@ vec4 tonemap(vec4 color, mat3 dstXYZ, float maxLuminance, float dstMaxLuminance,
 
     color = vec4(fromLMS * toLinear(vec4(ICtCpPQInv * ICtCp, 1.0), CM_TRANSFER_FUNCTION_ST2084_PQ).rgb * HDR_MAX_LUMINANCE, color[3]);
 
-    return clamp(color, 0.0, dstMaxLuminance);
+    return limitToPeak(color, dstMaxLuminance);
 }
