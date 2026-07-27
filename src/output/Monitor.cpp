@@ -2503,8 +2503,6 @@ uint32_t CMonitor::getPreferredReadFormat() {
 
     auto              monFmt = m_output->state->state().drmFormat;
 
-    Log::logger->log(Log::DEBUG, "getPreferredReadFormat: monitor {} scanout {} force8b {}", m_name, drmFormatToString(monFmt), *PFORCE8BIT);
-
     if (*PFORCE8BIT)
         if (monFmt == DRM_FORMAT_BGRA1010102 || monFmt == DRM_FORMAT_ARGB2101010 || monFmt == DRM_FORMAT_XRGB2101010 || monFmt == DRM_FORMAT_BGRX1010102 ||
             monFmt == DRM_FORMAT_XBGR2101010)
