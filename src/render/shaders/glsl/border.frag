@@ -51,7 +51,7 @@ void main() {
                   ,
                   iccLut3D, iccLutSize
 #else
-#if USE_TONEMAP || USE_SDR_MOD
+#if USE_TONEMAP || USE_SDR_MOD || USE_MIRROR
                   ,
                   targetPrimariesXYZ
 #endif
@@ -62,6 +62,10 @@ void main() {
 #if USE_SDR_MOD
                   ,
                   sdrSaturation, sdrBrightnessMultiplier
+#endif
+#if USE_MIRROR
+                  ,
+                  mirrorSrcPeak, mirrorEetfParams
 #endif
 #endif
 #endif

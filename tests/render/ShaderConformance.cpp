@@ -70,6 +70,9 @@ namespace {
         s.tonemapMode        = 1;
         // As computeCMSettings() fills them: source black and peak, display black and peak, in PQ.
         s.eetfParams = {sc<float>(pqFromNits(0.005)), sc<float>(pqFromNits(srcPeakNits)), sc<float>(pqFromNits(0.005)), sc<float>(pqFromNits(dstPeakNits))};
+        // The capture copy always targets the fixed SDR range, as computeCMSettings fills it.
+        s.mirrorSrcPeak    = srcPeakNits;
+        s.mirrorEetfParams = {sc<float>(pqFromNits(0.005)), sc<float>(pqFromNits(srcPeakNits)), sc<float>(pqFromNits(0.2)), sc<float>(pqFromNits(80.0))};
         return s;
     }
 
@@ -491,4 +494,41 @@ TEST_F(ShaderConformance, mirrorCopyExcludesSDRModifications) {
     ASSERT_EQ(BRIGHT.size(), 1u);
 
     EXPECT_GT(BRIGHT[0].g, BASE[0].g) << "sdrbrightness did not reach the primary output";
+}
+
+// F-29: the capture copy must tone map HDR content, not clip it.
+//
+// The mirror attachment is what screenshots and screen sharing consume. It is encoded straight
+// into an SDR range, so an HDR source has everything above that range flattened to white - which
+// is why a colour-managed client on an HDR output captures badly while an SDR client captures
+// correctly.
+//
+// Asserts the property that matters rather than an exact curve: distinct input luminances must
+// remain distinguishable in the capture. Clipping destroys that; any sane tone curve preserves it.
+TEST_F(ShaderConformance, mirrorTonemapsHDRRatherThanClipping) {
+    auto settings = hdrSurfaceToWorkBuffer(1000.F, 400.F);
+
+    // Neutral steps spanning well past the SDR range, which is where clipping bites.
+    const std::vector<double> LEVELS = {50.0, 100.0, 203.0, 400.0, 700.0, 1000.0};
+
+    std::vector<SPixel>       inputs;
+    for (const double NITS : LEVELS) {
+        const float CODE = sc<float>(pqFromNits(NITS));
+        inputs.push_back({.r = CODE, .g = CODE, .b = CODE, .a = 1.F});
+    }
+
+    run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_MIRROR, settings, inputs);
+    const auto MIRROR = lastMirror();
+    ASSERT_EQ(MIRROR.size(), inputs.size());
+
+    // Every step must be strictly brighter than the one below it in the captured copy.
+    for (size_t i = 1; i < LEVELS.size(); ++i) {
+        EXPECT_GT(MIRROR[i].g, MIRROR[i - 1].g + 1e-4F) << LEVELS[i - 1] << " nit and " << LEVELS[i] << " nit are indistinguishable in the capture (" << MIRROR[i - 1].g << " vs "
+                                                        << MIRROR[i].g << ")";
+    }
+
+    // And nothing may exceed the SDR range the copy is encoded in.
+    for (size_t i = 0; i < LEVELS.size(); ++i) {
+        EXPECT_LE(MIRROR[i].g, 1.001F) << LEVELS[i] << " nit overflowed the capture range";
+    }
 }

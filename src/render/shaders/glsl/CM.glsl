@@ -20,6 +20,11 @@ uniform float sdrSaturation;
 uniform float sdrBrightnessMultiplier;
 #endif
 
+#if USE_MIRROR
+uniform vec4  mirrorEetfParams; // as eetfParams, but targeting the SDR range the capture uses
+uniform float mirrorSrcPeak;
+#endif
+
 #if USE_TONEMAP
 uniform vec4  eetfParams; // srcBlack, srcPeak, dstBlack, dstPeak - all PQ code values
 uniform float maxLuminance;

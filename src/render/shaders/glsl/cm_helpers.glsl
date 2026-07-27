@@ -204,7 +204,9 @@ vec4 fromLinearNit(vec4 color, int tf, vec2 range) {
     return color;
 }
 
-#if USE_TONEMAP
+// Needed by the display path and, when capturing, by the mirror: an HDR source has to be tone
+// mapped into the copy's SDR range rather than clipped into it.
+#if USE_TONEMAP || USE_MIRROR
 #include "tonemap.glsl"
 #endif
 
@@ -218,7 +220,7 @@ vec4
                       ,
                       highp sampler3D iccLut3D, float iccLutSize
 #else
-#if USE_TONEMAP || USE_SDR_MOD
+#if USE_TONEMAP || USE_SDR_MOD || USE_MIRROR
                        ,
                        mat3 dstxyz
 #endif
@@ -229,6 +231,10 @@ vec4
 #if USE_SDR_MOD
                        ,
                        float sdrSaturation, float sdrBrightnessMultiplier
+#endif
+#if USE_MIRROR
+                       ,
+                       float mirrorSrcPeak, vec4 mirrorEetfParams
 #endif
 #endif
     ) {
@@ -263,12 +269,21 @@ vec4
     // Taken before the SDR appearance controls below. This copy is what screen sharing and
     // screenshots consume, and sdrbrightness/sdrsaturation are adjustments for showing SDR
     // content on an HDR panel, not properties of the content itself.
-    // TODO HDR -> SDR tonemap
     vec4 mirrorColor = pixColor;
-    mirrorColor.a    = finalAlpha;
+
+    // An SDR source is already inside the copy's range and round-trips through its own range
+    // untouched. An HDR source is not: encoding it straight into an SDR range flattens
+    // everything above that range to white, which is what made a colour-managed client on an
+    // HDR output capture as a white rectangle. Tone map it down instead.
+    bool SRC_IS_SDR  = srcTF == CM_TRANSFER_FUNCTION_GAMMA22 || srcTF == CM_TRANSFER_FUNCTION_SRGB;
+    vec2 mirrorRange = SRC_IS_SDR ? srcTFRange : vec2(SDR_MIN_LUMINANCE, SDR_MAX_LUMINANCE);
+
+    if (!SRC_IS_SDR)
+        mirrorColor = tonemap(mirrorColor, dstxyz, mirrorSrcPeak, SDR_MAX_LUMINANCE, SDR_MAX_LUMINANCE, SDR_MAX_LUMINANCE, mirrorEetfParams, 1);
+
+    mirrorColor.a = finalAlpha;
     mirrorColor.rgb *= mirrorColor.a;
-    mirrorColor = fromLinearNit(mirrorColor, CM_TRANSFER_FUNCTION_SRGB,
-                                srcTF == CM_TRANSFER_FUNCTION_GAMMA22 || srcTF == CM_TRANSFER_FUNCTION_SRGB ? srcTFRange : vec2(SDR_MIN_LUMINANCE, SDR_MAX_LUMINANCE));
+    mirrorColor = fromLinearNit(mirrorColor, CM_TRANSFER_FUNCTION_SRGB, mirrorRange);
 #endif
 
 #if USE_SDR_MOD

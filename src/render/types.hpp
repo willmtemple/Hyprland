@@ -129,7 +129,12 @@ namespace Render {
         // Source black, source peak, display black, display peak - as PQ code values, which is
         // the space the BT.2390 EETF operates in. Precomputed here because they are constant per
         // draw call and deriving them in the shader would cost eight pow() per fragment.
-        std::array<float, 4> eetfParams              = {0.F, 1.F, 0.F, 1.F};
+        std::array<float, 4> eetfParams = {0.F, 1.F, 0.F, 1.F};
+        // The same, for the screen capture copy: source black and peak, then the SDR range the
+        // copy is encoded in. Separate because the capture always targets SDR, whatever the
+        // display is doing.
+        float                mirrorSrcPeak           = 80.F;
+        std::array<float, 4> mirrorEetfParams        = {0.F, 1.F, 0.F, 1.F};
         bool                 needsSDRmod             = false;
         float                sdrSaturation           = 1.0;
         float                sdrBrightnessMultiplier = 1.0;

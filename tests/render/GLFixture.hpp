@@ -36,6 +36,9 @@ namespace Render::Test {
         // srcBlack, srcPeak, dstBlack, dstPeak as PQ code values. Defaults to the full range so a
         // test that does not care about tone mapping is unaffected.
         std::array<float, 4> eetfParams{0.F, 1.F, 0.F, 1.F};
+        // As above, for the capture copy, which always targets SDR.
+        float                mirrorSrcPeak = 80.F;
+        std::array<float, 4> mirrorEetfParams{0.F, 1.F, 0.F, 1.F};
         int                  tonemapMode   = 1;
         float                sdrSaturation = 1.F;
         float                sdrBrightness = 1.F;
@@ -58,7 +61,13 @@ namespace Render::Test {
         // precision into an RGBA32F target so readback is not the thing under test.
         std::vector<SPixel> run(Render::ePreparedFragmentShader frag, Render::ShaderFeatureFlags features, const SShaderInvocation& settings, const std::vector<SPixel>& inputs);
 
-        static bool         available();
+        // The second render target, which SH_FEAT_MIRROR writes: the unmodified copy screen
+        // sharing and screenshots consume. Populated by the last run() when the feature was set.
+        const std::vector<SPixel>& lastMirror() const {
+            return m_lastMirror;
+        }
+
+        static bool available();
 
       protected:
         // Compiled and cached per (shader, features) so a test sweeping many inputs does not
@@ -68,9 +77,11 @@ namespace Render::Test {
       private:
         void                                                         makeTarget(size_t width);
 
+        std::vector<SPixel>                                          m_lastMirror;
+
         void*                                                        m_display = nullptr;
         void*                                                        m_context = nullptr;
-        GLuint                                                       m_fbo = 0, m_targetTex = 0, m_inputTex = 0, m_vao = 0, m_vbo = 0;
+        GLuint                                                       m_fbo = 0, m_targetTex = 0, m_mirrorTex = 0, m_inputTex = 0, m_vao = 0, m_vbo = 0;
         size_t                                                       m_targetWidth = 0;
 
         std::map<std::pair<int, Render::ShaderFeatureFlags>, GLuint> m_programs;

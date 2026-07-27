@@ -75,6 +75,7 @@ void CGLTestFixture::SetUp() {
 
     glGenFramebuffers(1, &m_fbo);
     glGenTextures(1, &m_targetTex);
+    glGenTextures(1, &m_mirrorTex);
     glGenTextures(1, &m_inputTex);
     glGenVertexArrays(1, &m_vao);
     glGenBuffers(1, &m_vbo);
@@ -92,6 +93,7 @@ void CGLTestFixture::TearDown() {
     glDeleteBuffers(1, &m_vbo);
     glDeleteVertexArrays(1, &m_vao);
     glDeleteTextures(1, &m_inputTex);
+    glDeleteTextures(1, &m_mirrorTex);
     glDeleteTextures(1, &m_targetTex);
     glDeleteFramebuffers(1, &m_fbo);
 
@@ -193,8 +195,17 @@ void CGLTestFixture::makeTarget(size_t width) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
+    // Attachment 1 is the mirror: SH_FEAT_MIRROR declares a second output, and a shader that
+    // writes an attachment the framebuffer does not have has its writes discarded, so the
+    // mirror has to exist for the capture path to be testable at all.
+    glBindTexture(GL_TEXTURE_2D, m_mirrorTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, width, 1, 0, GL_RGBA, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
     glBindFramebuffer(GL_FRAMEBUFFER, m_fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_targetTex, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, m_mirrorTex, 0);
 
     m_targetWidth = width;
 }
@@ -254,6 +265,8 @@ std::vector<SPixel> CGLTestFixture::run(ePreparedFragmentShader frag, ShaderFeat
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
     glBindFramebuffer(GL_FRAMEBUFFER, m_fbo);
+    const std::array<GLenum, 2> DRAW_BUFFERS = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+    glDrawBuffers((features & SH_FEAT_MIRROR) ? 2 : 1, DRAW_BUFFERS.data());
     glViewport(0, 0, inputs.size(), 1);
     glDisable(GL_BLEND);
     glUseProgram(PROGRAM);
@@ -276,6 +289,8 @@ std::vector<SPixel> CGLTestFixture::run(ePreparedFragmentShader frag, ShaderFeat
     setUniform1f(PROGRAM, "maxLuminance", settings.maxLuminance);
     setUniform1f(PROGRAM, "dstMaxLuminance", settings.dstMaxLuminance);
     setUniform4f(PROGRAM, "eetfParams", settings.eetfParams);
+    setUniform4f(PROGRAM, "mirrorEetfParams", settings.mirrorEetfParams);
+    setUniform1f(PROGRAM, "mirrorSrcPeak", settings.mirrorSrcPeak);
     setUniform1i(PROGRAM, "tonemapMode", settings.tonemapMode);
     setUniform1f(PROGRAM, "sdrSaturation", settings.sdrSaturation);
     setUniform1f(PROGRAM, "sdrBrightnessMultiplier", settings.sdrBrightness);
@@ -304,7 +319,15 @@ std::vector<SPixel> CGLTestFixture::run(ePreparedFragmentShader frag, ShaderFeat
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
     std::vector<SPixel> out(inputs.size());
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
     glReadPixels(0, 0, inputs.size(), 1, GL_RGBA, GL_FLOAT, out.data());
+
+    m_lastMirror.assign(inputs.size(), SPixel{});
+    if (features & SH_FEAT_MIRROR) {
+        glReadBuffer(GL_COLOR_ATTACHMENT1);
+        glReadPixels(0, 0, inputs.size(), 1, GL_RGBA, GL_FLOAT, m_lastMirror.data());
+    }
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
 
     glBindVertexArray(0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
