@@ -370,6 +370,7 @@ namespace Monitor {
         bool                                                               m_noShaderCTM      = false; // sets drm CTM, restore needed
 
         bool                                                               m_blurFBDirty        = true;
+        bool                                                               m_lastUsedFP16       = false;
         bool                                                               m_blurFBShouldRender = false;
         std::vector<std::pair<WP<CWLSurfaceResource>, CHLBufferReference>> m_usedAsyncBuffers;
 

@@ -2755,13 +2755,15 @@ bool CMonitor::useFP16() {
     };
 
     // Auto: use FP16 if the monitor is not sRGB
-    bool        shouldUse  = *PFP16 == 1 || (*PFP16 == 2 && !isSRGB());
-    static bool usedBefore = shouldUse;
-    if (usedBefore != shouldUse) {
-        usedBefore    = shouldUse;
-        m_blurFBDirty = true;
+    const bool SHOULD_USE = *PFP16 == 1 || (*PFP16 == 2 && !isSRGB());
+    // Per monitor, not function-static: a static here is shared by every monitor, so on a mixed
+    // setup where one output wants fp16 and another does not, alternating calls flip it every
+    // time and rebuild the blur framebuffer each frame.
+    if (m_lastUsedFP16 != SHOULD_USE) {
+        m_lastUsedFP16 = SHOULD_USE;
+        m_blurFBDirty  = true;
     }
-    return shouldUse;
+    return SHOULD_USE;
 }
 
 PImageDescription CMonitor::workBufferImageDescription() {

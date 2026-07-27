@@ -1,5 +1,6 @@
 #include "Renderer.hpp"
 #include "../Compositor.hpp"
+#include "../helpers/cm/CMPolicy.hpp"
 #include "../helpers/math/Math.hpp"
 #include <algorithm>
 #include <aquamarine/output/Output.hpp>
@@ -1881,24 +1882,6 @@ void IHyprRenderer::preBlurForCurrentMonitor(CRegion* fakeDamage) {
     blurredTex->m_transform = SAVE_TRANSFORM;
 }
 
-static bool isSDR2HDR(const NColorManagement::SImageDescription& imageDescription, const NColorManagement::SImageDescription& targetImageDescription) {
-    // might be too strict
-    return (imageDescription.transferFunction == NColorManagement::CM_TRANSFER_FUNCTION_SRGB ||
-            imageDescription.transferFunction == NColorManagement::CM_TRANSFER_FUNCTION_GAMMA22) &&
-        (targetImageDescription.transferFunction == NColorManagement::CM_TRANSFER_FUNCTION_ST2084_PQ ||
-         targetImageDescription.transferFunction == NColorManagement::CM_TRANSFER_FUNCTION_HLG ||
-         (targetImageDescription.transferFunction == NColorManagement::CM_TRANSFER_FUNCTION_EXT_LINEAR &&
-          g_pHyprRenderer->m_renderData.pMonitor->m_imageDescription->value().transferFunction == NColorManagement::CM_TRANSFER_FUNCTION_ST2084_PQ));
-}
-
-static bool isHDR2SDR(const NColorManagement::SImageDescription& imageDescription, const NColorManagement::SImageDescription& targetImageDescription) {
-    // might be too strict
-    return (imageDescription.transferFunction == NColorManagement::CM_TRANSFER_FUNCTION_ST2084_PQ ||
-            imageDescription.transferFunction == NColorManagement::CM_TRANSFER_FUNCTION_HLG) &&
-        (targetImageDescription.transferFunction == NColorManagement::CM_TRANSFER_FUNCTION_SRGB ||
-         targetImageDescription.transferFunction == NColorManagement::CM_TRANSFER_FUNCTION_GAMMA22);
-}
-
 void IHyprRenderer::clearCMSettingsCache() {
     m_cmSettingsCache.clear();
 }
@@ -1915,64 +1898,24 @@ SCMSettings IHyprRenderer::getCMSettings(const NColorManagement::PImageDescripti
             return entry.settings;
     }
 
-    const auto                          sdrEOTF = NTransferFunction::fromConfig();
-    NColorManagement::eTransferFunction srcTF;
+    // Gather what the policy needs from the renderer, the monitor and the config, then let it
+    // decide. Everything below this point is lookup; the decisions live in computeCMSettings.
+    const bool IS_SURFACE = shouldUseSurface && m_renderData.surface.valid();
 
-    const int                           tonemapMode = shouldUseSurface && m_renderData.currentWindow ? m_renderData.currentWindow->m_ruleApplicator->tonemap().valueOr(1) : 1;
-
-    if (shouldUseSurface && m_renderData.surface.valid() &&
-        (imageDescription->value().transferFunction == CM_TRANSFER_FUNCTION_GAMMA22 || imageDescription->value().transferFunction == CM_TRANSFER_FUNCTION_SRGB)) {
-        if (m_renderData.surface->m_colorManagement.valid()) {
-            if (sdrEOTF == NTransferFunction::TF_FORCED_GAMMA22 && imageDescription->value().transferFunction == NColorManagement::eTransferFunction::CM_TRANSFER_FUNCTION_SRGB)
-                srcTF = NColorManagement::eTransferFunction::CM_TRANSFER_FUNCTION_GAMMA22;
-            else
-                srcTF = imageDescription->value().transferFunction;
-        } else if (sdrEOTF == NTransferFunction::TF_SRGB)
-            srcTF = NColorManagement::eTransferFunction::CM_TRANSFER_FUNCTION_SRGB;
-        else if (sdrEOTF == NTransferFunction::TF_GAMMA22 || sdrEOTF == NTransferFunction::TF_FORCED_GAMMA22)
-            srcTF = NColorManagement::eTransferFunction::CM_TRANSFER_FUNCTION_GAMMA22;
-        else
-            srcTF = imageDescription->value().transferFunction;
-    } else
-        srcTF = imageDescription->value().transferFunction;
-
-    const bool  needsSDRmod     = modifySDR && isSDR2HDR(imageDescription->value(), targetImageDescription->value());
-    const bool  needsHDRmod     = !needsSDRmod && isHDR2SDR(imageDescription->value(), targetImageDescription->value());
-    const float maxLuminance    = needsHDRmod ?
-        imageDescription->value().getTFMaxLuminance(-1) :
-        (imageDescription->value().luminances.max > 0 ? imageDescription->value().luminances.max : imageDescription->value().luminances.reference);
-    const auto  dstMaxLuminance = targetImageDescription->value().luminances.max > 0 ? targetImageDescription->value().luminances.max : 10000;
-
-    auto        matrix = imageDescription->getPrimaries()->convertMatrix(targetImageDescription->getPrimaries());
-    auto        toXYZ  = targetImageDescription->getPrimaries()->value().toXYZ();
-
-    const bool  needsMod = needsSDRmod &&
-        ((m_renderData.pMonitor->m_sdrSaturation > 0 && m_renderData.pMonitor->m_sdrSaturation != 1.0f) ||
-         (m_renderData.pMonitor->m_sdrBrightness > 0 && m_renderData.pMonitor->m_sdrBrightness != 1.0f));
-
-    const bool needsTonemap = maxLuminance >= dstMaxLuminance * 1.01;
-
-    auto       result = SCMSettings{
-        .sourceTF        = srcTF,
-        .targetTF        = targetImageDescription->value().transferFunction,
-        .srcTFRange      = {.min = imageDescription->value().getTFMinLuminance(needsSDRmod ? sdrMinLuminance : -1),
-                            .max = imageDescription->value().getTFMaxLuminance(needsSDRmod ? sdrMaxLuminance : -1)},
-        .dstTFRange      = {.min = targetImageDescription->value().getTFMinLuminance(needsSDRmod ? sdrMinLuminance : -1),
-                            .max = targetImageDescription->value().getTFMaxLuminance(needsSDRmod ? sdrMaxLuminance : -1)},
-        .srcRefLuminance = imageDescription->value().luminances.reference,
-        .dstRefLuminance = targetImageDescription->value().luminances.reference,
-        .convertMatrix   = matrix.mat(),
-
-        .needsTonemap            = tonemapMode != 0 && needsTonemap,
-        .tonemapMode             = tonemapMode,
-        .maxLuminance            = needsTonemap && tonemapMode == 2 ? dstMaxLuminance :
-                                                                      maxLuminance * targetImageDescription->value().luminances.reference / imageDescription->value().luminances.reference,
-        .dstMaxLuminance         = dstMaxLuminance,
-        .dstPrimaries2XYZ        = toXYZ.mat(),
-        .needsSDRmod             = needsMod,
-        .sdrSaturation           = needsSDRmod && m_renderData.pMonitor->m_sdrSaturation > 0 ? m_renderData.pMonitor->m_sdrSaturation : 1.0f,
-        .sdrBrightnessMultiplier = needsSDRmod && m_renderData.pMonitor->m_sdrBrightness > 0 ? m_renderData.pMonitor->m_sdrBrightness : 1.0f,
-    };
+    const auto result = NColorManagement::computeCMSettings({
+        .src                = imageDescription,
+        .dst                = targetImageDescription,
+        .sdrEOTF            = NTransferFunction::fromConfig(),
+        .srcIsTaggedSurface = IS_SURFACE && m_renderData.surface->m_colorManagement.valid(),
+        .srcIsSurface       = IS_SURFACE,
+        .modifySDR          = modifySDR,
+        .sdrMinLuminance    = sdrMinLuminance,
+        .sdrMaxLuminance    = sdrMaxLuminance,
+        .sdrSaturation      = m_renderData.pMonitor->m_sdrSaturation,
+        .sdrBrightness      = m_renderData.pMonitor->m_sdrBrightness,
+        .tonemapMode        = shouldUseSurface && m_renderData.currentWindow ? sc<int>(m_renderData.currentWindow->m_ruleApplicator->tonemap().valueOr(1)) : 1,
+        .monitorTF          = m_renderData.pMonitor->m_imageDescription->value().transferFunction,
+    });
 
     m_cmSettingsCache.push_back({
         .srcDescId       = srcId,
@@ -2295,7 +2238,10 @@ static hdr_output_metadata       createHDRMetadata(SImageDescription settings, P
         default: return NO_HDR_METADATA; // empty metadata for SDR
     }
 
-    const auto toNits  = [](uint32_t value) { return sc<uint16_t>(std::round(value)); };
+    // Takes a double: the callers pass expressions like luminances.min * 10000, and narrowing to
+    // an integer before rounding turned 0.005 cd/m2 into 49 rather than 50. Clamped because the
+    // infoframe fields are 16 bit and a monitor rule can name a larger luminance than that.
+    const auto toNits  = [](double value) { return sc<uint16_t>(std::clamp(std::round(value), 0.0, sc<double>(UINT16_MAX))); };
     const auto to16Bit = [](float value) { return sc<uint16_t>(std::round(value * 50000)); };
 
     auto       colorimetry = settings.getPrimaries();
@@ -2378,8 +2324,16 @@ void IHyprRenderer::handleFullscreenSettings(PHLMONITOR pMonitor) {
             wantHDR = configuredHDR;
 
         if (!hdrIsHandled) {
+            // On a monitor the user configured as HDR we must not follow a fullscreen SDR
+            // surface out of HDR: applyCMType() below is skipped in that case, so the monitor
+            // keeps rendering PQ, and dropping the metadata as well would leave us sending a PQ
+            // signal while telling the display it is SDR. Decide once, here, so the image
+            // description and the metadata cannot disagree.
+            if (pMonitor->inHDR() && configuredHDR)
+                wantHDR = configuredHDR;
+
             if (pMonitor->inHDR() != wantHDR) {
-                if (*PAUTOHDR && !(pMonitor->inHDR() && configuredHDR)) {
+                if (*PAUTOHDR) {
                     // modify or restore monitor image description for auto-hdr
                     // FIXME ok for now, will need some other logic if monitor image description can be modified some other way
                     const auto targetCM      = wantHDR ? (*PAUTOHDR == 2 ? NCMType::CM_HDR_EDID : NCMType::CM_HDR) : pMonitor->m_cmType;

@@ -12,7 +12,11 @@
 vec4 saturate(vec4 color, mat3 primaries, float saturation) {
     if (saturation == 1.0)
         return color;
-    vec3  brightness = vec3(primaries[1][0], primaries[1][1], primaries[1][2]);
+    // The luminance weights are the second *row* of the RGB->XYZ matrix. mat3 is column-major in
+    // GLSL, so that is primaries[0][1], primaries[1][1], primaries[2][1] - primaries[1] would be
+    // the green primary's XYZ, whose components sum to 1.19 and would brighten as well as
+    // desaturate.
+    vec3  brightness = vec3(primaries[0][1], primaries[1][1], primaries[2][1]);
     float Y          = dot(color.rgb, brightness);
     return vec4(mix(vec3(Y), color.rgb, saturation), color[3]);
 }
@@ -233,7 +237,7 @@ vec4
 
     pixColor.rgb /= max(sourceAlpha, 0.001);
     pixColor.rgb = toLinearRGB(pixColor.rgb, srcTF);
-    
+
 #if USE_ICC
     pixColor.rgb = applyIcc3DLut(pixColor.rgb, iccLut3D, iccLutSize);
     pixColor.a   = finalAlpha;
@@ -242,7 +246,7 @@ vec4
     pixColor.rgb = convertMatrix * pixColor.rgb;
     if (srcTF != CM_TRANSFER_FUNCTION_LINEAR)
         pixColor = toNit(pixColor, srcTFRange);
-    pixColor.a   = finalAlpha;
+    pixColor.a = finalAlpha;
     pixColor.rgb *= pixColor.a;
 #if USE_TONEMAP
     pixColor = tonemap(pixColor, dstxyz, maxLuminance, dstMaxLuminance, dstRefLuminance, srcRefLuminance, tonemapMode);

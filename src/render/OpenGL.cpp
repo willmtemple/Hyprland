@@ -2199,8 +2199,13 @@ void CHyprOpenGLImpl::renderTextureWithBlurInternal(SP<ITexture> tex, const CBox
 }
 
 static ShaderFeatureFlags getDecoFeatures() {
-    const bool IS_ICC   = g_pHyprRenderer->workBufferImageDescription()->value().icc.present;
-    const auto settings = g_pHyprRenderer->getCMSettings(g_pHyprRenderer->workBufferImageDescription(), getDefaultImageDescription(), nullptr, true,
+    const bool IS_ICC = g_pHyprRenderer->workBufferImageDescription()->value().icc.present;
+    // Decorations are drawn *into* the work buffer from sRGB, and passCMUniforms() below uploads
+    // the settings for that direction. Computing the features for the reverse direction meant
+    // SH_FEAT_SDR_MOD was never set for decorations - the source is EXT_LINEAR there, which is
+    // neither sRGB nor gamma22, so isSDR2HDR() is false - and sdrbrightness/sdrsaturation applied
+    // to window content but not to its borders, shadows or rounded corners.
+    const auto settings = g_pHyprRenderer->getCMSettings(getDefaultImageDescription(), g_pHyprRenderer->workBufferImageDescription(), nullptr, true,
                                                          g_pHyprRenderer->m_renderData.pMonitor->m_sdrMinLuminance, g_pHyprRenderer->m_renderData.pMonitor->m_sdrMaxLuminance);
 
     ShaderFeatureFlags features = SH_FEAT_ROUNDING | SH_FEAT_CM | globalFeatures();
