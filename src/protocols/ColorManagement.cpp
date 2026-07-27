@@ -682,7 +682,8 @@ CColorManagementParametricCreator::CColorManagementParametricCreator(SP<CWpImage
             r->error(WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_LUMINANCE, "Invalid luminances");
             return;
         }
-        m_settings.luminances = SImageDescription::SPCLuminances{.min = min, .max = max_lum, .reference = reference_lum};
+        m_settings.luminances         = SImageDescription::SPCLuminances{.min = min, .max = max_lum, .reference = reference_lum};
+        m_settings.luminancesExplicit = true;
         m_valuesSet |= PC_LUMINANCES;
     });
     m_resource->setSetMasteringDisplayPrimaries(

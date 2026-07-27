@@ -126,8 +126,12 @@ namespace Render {
         float                                maxLuminance    = 80;
         float                                dstMaxLuminance = 80;
         std::array<std::array<double, 3>, 3> dstPrimaries2XYZ;
-        bool                                 needsSDRmod             = false;
-        float                                sdrSaturation           = 1.0;
-        float                                sdrBrightnessMultiplier = 1.0;
+        // Source black, source peak, display black, display peak - as PQ code values, which is
+        // the space the BT.2390 EETF operates in. Precomputed here because they are constant per
+        // draw call and deriving them in the shader would cost eight pow() per fragment.
+        std::array<float, 4> eetfParams              = {0.F, 1.F, 0.F, 1.F};
+        bool                 needsSDRmod             = false;
+        float                sdrSaturation           = 1.0;
+        float                sdrBrightnessMultiplier = 1.0;
     };
 }

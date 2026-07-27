@@ -1,6 +1,7 @@
 #include "CMPolicy.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 using namespace NColorManagement;
 using namespace Render;
@@ -17,10 +18,52 @@ static bool isSDR2HDR(const SImageDescription& src, const SImageDescription& dst
          (dst.transferFunction == CM_TRANSFER_FUNCTION_EXT_LINEAR && monitorTF == CM_TRANSFER_FUNCTION_ST2084_PQ));
 }
 
-static bool isHDR2SDR(const SImageDescription& src, const SImageDescription& dst) {
-    // might be too strict
-    return (src.transferFunction == CM_TRANSFER_FUNCTION_ST2084_PQ || src.transferFunction == CM_TRANSFER_FUNCTION_HLG) &&
-        (dst.transferFunction == CM_TRANSFER_FUNCTION_SRGB || dst.transferFunction == CM_TRANSFER_FUNCTION_GAMMA22);
+// The peak luminance the tone mapper should compress from, in cd/m2.
+//
+// Prefer what the content actually contains over what it was mastered on, and either over the
+// ceiling of the encoding:
+//
+//   maxCLL                  the brightest pixel the content declares
+//   masteringLuminances.max the display it was graded on
+//   luminances.max          only when the client actually set it
+//   a plausible default     otherwise
+//
+// The last case is the one that matters. A PQ description whose client never called
+// set_luminances carries max = 10000, which is the ceiling of ST 2084 rather than a property of
+// the content, and every real HDR stream is graded far below it. Compressing from 10000 to a
+// 400 cd/m2 display puts the tone curve's knee near 24 cd/m2 and crushes the mid-tones of
+// content that never needed compressing at all.
+//
+// maxCLL and the mastering luminances were parsed and stored but never consulted before this.
+static float sourcePeakLuminance(const SImageDescription& src) {
+    if (src.maxCLL > 0)
+        return src.maxCLL;
+
+    if (src.masteringLuminances.max > 0)
+        return src.masteringLuminances.max;
+
+    if (src.luminancesExplicit && src.luminances.max > 0)
+        return src.luminances.max;
+
+    const bool IS_HDR_TF = src.transferFunction == CM_TRANSFER_FUNCTION_ST2084_PQ || src.transferFunction == CM_TRANSFER_FUNCTION_HLG;
+    if (IS_HDR_TF)
+        return std::min(sc<float>(src.luminances.max), sc<float>(DEFAULT_UNKNOWN_HDR_PEAK));
+
+    // SDR encodings do not have this problem: their luminances.max is a real, small number.
+    return src.luminances.max > 0 ? src.luminances.max : src.luminances.reference;
+}
+
+// SMPTE ST 2084 inverse EOTF: absolute luminance in cd/m2 to a PQ code value.
+//
+// Duplicated here rather than reaching into the shared conversion helpers because those operate
+// on RGBAColor and this needs a scalar; the constants are the spec's and are checked against the
+// shader's own implementation by the conformance tests.
+static float pqFromNits(float nits) {
+    constexpr double M1 = 0.1593017578125, M2 = 78.84375, C1 = 0.8359375, C2 = 18.8515625, C3 = 18.6875;
+
+    const double     Y = std::clamp(sc<double>(nits) / 10000.0, 0.0, 1.0);
+    const double     E = std::pow(Y, M1);
+    return sc<float>(std::pow((C1 + C2 * E) / (1.0 + C3 * E), M2));
 }
 
 // How to interpret the source's transfer function.
@@ -53,9 +96,11 @@ SCMSettings NColorManagement::computeCMSettings(const SCMPolicyInputs& inputs) {
     const auto& DST = inputs.dst->value();
 
     const bool  NEEDS_SDR_MOD = inputs.modifySDR && isSDR2HDR(SRC, DST, inputs.monitorTF);
-    const bool  NEEDS_HDR_MOD = !NEEDS_SDR_MOD && isHDR2SDR(SRC, DST);
 
-    const float MAX_LUMINANCE     = NEEDS_HDR_MOD ? SRC.getTFMaxLuminance(-1) : (SRC.luminances.max > 0 ? SRC.luminances.max : SRC.luminances.reference);
+    // Used for both directions now. The HDR -> SDR path used to compress from the transfer
+    // function's ceiling instead, which meant HDR video in a window on an SDR desktop was tone
+    // mapped as though it peaked at 10000 cd/m2 no matter what it actually contained.
+    const float MAX_LUMINANCE     = sourcePeakLuminance(SRC);
     const auto  DST_MAX_LUMINANCE = DST.luminances.max > 0 ? DST.luminances.max : 10000;
 
     // Non-const: CMatrix3::mat() is not a const member.
@@ -85,6 +130,8 @@ SCMSettings NColorManagement::computeCMSettings(const SCMPolicyInputs& inputs) {
         .maxLuminance            = NEEDS_TONEMAP && inputs.tonemapMode == 2 ? sc<float>(DST_MAX_LUMINANCE) : SCALED_MAX_LUMINANCE,
         .dstMaxLuminance         = sc<float>(DST_MAX_LUMINANCE),
         .dstPrimaries2XYZ        = toXYZ.mat(),
+        .eetfParams              = {pqFromNits(SRC.getTFMinLuminance(NEEDS_SDR_MOD ? inputs.sdrMinLuminance : -1)), pqFromNits(SCALED_MAX_LUMINANCE),
+                                    pqFromNits(DST.getTFMinLuminance(NEEDS_SDR_MOD ? inputs.sdrMinLuminance : -1)), pqFromNits(sc<float>(DST_MAX_LUMINANCE))},
         .needsSDRmod             = NEEDS_MOD,
         .sdrSaturation           = NEEDS_SDR_MOD && inputs.sdrSaturation > 0 ? inputs.sdrSaturation : 1.0F,
         .sdrBrightnessMultiplier = NEEDS_SDR_MOD && inputs.sdrBrightness > 0 ? inputs.sdrBrightness : 1.0F,

@@ -21,6 +21,7 @@ uniform float sdrBrightnessMultiplier;
 #endif
 
 #if USE_TONEMAP
+uniform vec4  eetfParams; // srcBlack, srcPeak, dstBlack, dstPeak - all PQ code values
 uniform float maxLuminance;
 uniform float dstMaxLuminance;
 uniform float dstRefLuminance;

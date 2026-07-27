@@ -68,6 +68,8 @@ namespace {
         s.maxLuminance       = srcPeakNits;
         s.dstMaxLuminance    = dstPeakNits;
         s.tonemapMode        = 1;
+        // As computeCMSettings() fills them: source black and peak, display black and peak, in PQ.
+        s.eetfParams = {sc<float>(pqFromNits(0.005)), sc<float>(pqFromNits(srcPeakNits)), sc<float>(pqFromNits(0.005)), sc<float>(pqFromNits(dstPeakNits))};
         return s;
     }
 
@@ -378,5 +380,83 @@ TEST_F(ShaderConformance, transferFunctionsRoundTrip) {
             EXPECT_NEAR(OUT[i].g, INPUTS[i].g, 2e-3F) << "tf " << TF << " px " << i;
             EXPECT_NEAR(OUT[i].b, INPUTS[i].b, 2e-3F) << "tf " << TF << " px " << i;
         }
+    }
+}
+
+namespace {
+    // ITU-R BT.2390-11 section 5.4.1 EETF, in the test, independent of the shader's implementation.
+    // Reproducing the standard here rather than sharing code with the shader is the point: a
+    // transcription error in one would otherwise be invisible.
+    double referenceEETF(double nits, double srcBlack, double srcPeak, double dstBlack, double dstPeak) {
+        const double SRC_MIN = pqFromNits(srcBlack), SRC_MAX = pqFromNits(srcPeak);
+        const double DST_MIN = pqFromNits(dstBlack), DST_MAX = pqFromNits(dstPeak);
+
+        const double SPAN = SRC_MAX - SRC_MIN;
+        if (SPAN <= 0.0)
+            return nits;
+
+        const double E1      = (pqFromNits(nits) - SRC_MIN) / SPAN;
+        const double MAX_LUM = (DST_MAX - SRC_MIN) / SPAN;
+        const double MIN_LUM = (DST_MIN - SRC_MIN) / SPAN;
+        const double KS      = 1.5 * MAX_LUM - 0.5;
+
+        double       e2 = E1;
+        if (E1 > KS && KS < 1.0) {
+            const double T = (E1 - KS) / (1.0 - KS), T2 = T * T, T3 = T2 * T;
+            e2 = (2.0 * T3 - 3.0 * T2 + 1.0) * KS + (T3 - 2.0 * T2 + T) * (1.0 - KS) + (-2.0 * T3 + 3.0 * T2) * MAX_LUM;
+        }
+
+        const double E3 = e2 + MIN_LUM * std::pow(std::max(1.0 - e2, 0.0), 4.0);
+        return pqToNits(E3 * SPAN + SRC_MIN);
+    }
+}
+
+// The tone curve must be the standard one, not merely a curve that happens to preserve white.
+//
+// Sweeps the range against an independent implementation of BT.2390 section 5.4.1. Neutral input,
+// so the ICtCp round trip is a no-op on chroma and the intensity channel is the whole story.
+TEST_F(ShaderConformance, tonemapFollowsBT2390) {
+    constexpr double          SRC_PEAK = 4000.0, DST_PEAK = 1000.0, BLACK = 0.005;
+
+    const auto                SETTINGS = hdrSurfaceToWorkBuffer(SRC_PEAK, DST_PEAK);
+
+    std::vector<SPixel>       inputs;
+    const std::vector<double> LEVELS = {1.0, 10.0, 50.0, 100.0, 203.0, 400.0, 1000.0, 2000.0, SRC_PEAK};
+    for (const double NITS : LEVELS) {
+        const float CODE = sc<float>(pqFromNits(NITS));
+        inputs.push_back({.r = CODE, .g = CODE, .b = CODE, .a = 1.F});
+    }
+
+    const auto OUT = run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP, SETTINGS, inputs);
+    ASSERT_EQ(OUT.size(), inputs.size());
+
+    for (size_t i = 0; i < LEVELS.size(); ++i) {
+        const double EXPECTED = referenceEETF(LEVELS[i], BLACK, SRC_PEAK, BLACK, DST_PEAK);
+        const double ACTUAL   = OUT[i].g * WORK_BUFFER_SCALE;
+
+        // 2% covers the fp32 round trip through ICtCp and the BT.2020 -> BT.709 matrix.
+        EXPECT_NEAR(ACTUAL, EXPECTED, std::max(EXPECTED * 0.02, 0.01)) << LEVELS[i] << " nit in";
+    }
+}
+
+// Below the knee the curve must be exactly identity - that is the property the previous
+// extended-Reinhard lacked, and the reason diffuse white was landing at half its luminance.
+TEST_F(ShaderConformance, tonemapIsIdentityBelowTheKnee) {
+    const auto SETTINGS = hdrSurfaceToWorkBuffer(4000.F, 1000.F);
+
+    // With a 4x compression the knee sits well above these.
+    const std::vector<double> LEVELS = {1.0, 10.0, 100.0, 203.0};
+
+    std::vector<SPixel>       inputs;
+    for (const double NITS : LEVELS) {
+        const float CODE = sc<float>(pqFromNits(NITS));
+        inputs.push_back({.r = CODE, .g = CODE, .b = CODE, .a = 1.F});
+    }
+
+    const auto OUT = run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP, SETTINGS, inputs);
+    ASSERT_EQ(OUT.size(), inputs.size());
+
+    for (size_t i = 0; i < LEVELS.size(); ++i) {
+        EXPECT_NEAR(OUT[i].g * WORK_BUFFER_SCALE, LEVELS[i], LEVELS[i] * 0.02) << LEVELS[i] << " nit was not passed through";
     }
 }

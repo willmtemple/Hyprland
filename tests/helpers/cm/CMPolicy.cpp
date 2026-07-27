@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 using namespace NColorManagement;
+using namespace Hyprutils::Memory;
 
 namespace {
     // The monitor's description in an HDR session: BT.2020 PQ, luminances as applyCMType() sets
@@ -39,15 +40,19 @@ namespace {
         });
     }
 
-    // An HDR client surface declaring a mastering peak.
+    // An HDR client surface that declared a mastering peak, i.e. one that actually called
+    // set_luminances. Without that flag the peak would be treated as undeclared and replaced by
+    // DEFAULT_UNKNOWN_HDR_PEAK, which is a different test.
     PImageDescription hdrSurface(uint32_t peakNits) {
-        return CImageDescription::from({
+        auto desc = SImageDescription{
             .transferFunction = CM_TRANSFER_FUNCTION_ST2084_PQ,
             .primariesNameSet = true,
             .primariesNamed   = CM_PRIMARIES_BT2020,
             .primaries        = getPrimaries(CM_PRIMARIES_BT2020),
             .luminances       = {.min = 0.005F, .max = peakNits, .reference = 203},
-        });
+        };
+        desc.luminancesExplicit = true;
+        return CImageDescription::from(desc);
     }
 
     SCMPolicyInputs surfaceIntoWorkBuffer(PImageDescription src, PImageDescription dst) {
@@ -227,4 +232,92 @@ TEST(CMPolicy, destinationPrimariesMatrixIsRowMajorRGBToXYZ) {
 
     // The row must sum to 1: it is a luminance, not a primary.
     EXPECT_NEAR(MATRIX[1][0] + MATRIX[1][1] + MATRIX[1][2], 1.0, 1e-3);
+}
+
+// F-22: the tone mapper's source peak must describe the content, not the encoding.
+//
+// A PQ description whose client never called set_luminances carries max = 10000, which is the
+// ceiling of ST 2084. Treating that as the content's peak compresses mid-tones of material that
+// never needed compressing.
+TEST(CMPolicy, undeclaredHDRPeakDoesNotUseTheEncodingCeiling) {
+    auto src = SImageDescription{
+        .transferFunction = CM_TRANSFER_FUNCTION_ST2084_PQ,
+        .primariesNameSet = true,
+        .primariesNamed   = CM_PRIMARIES_BT2020,
+        .primaries        = getPrimaries(CM_PRIMARIES_BT2020),
+        .luminances       = {.min = 0.005F, .max = 10000, .reference = 203},
+    };
+    src.luminancesExplicit = false;
+
+    const auto SETTINGS = computeCMSettings(surfaceIntoWorkBuffer(CImageDescription::from(src), hdrWorkBuffer(1000)));
+
+    EXPECT_FLOAT_EQ(SETTINGS.maxLuminance, sc<float>(DEFAULT_UNKNOWN_HDR_PEAK));
+}
+
+// A client that did declare its luminances is believed, even at the ceiling.
+TEST(CMPolicy, declaredHDRPeakIsHonoured) {
+    auto src = SImageDescription{
+        .transferFunction = CM_TRANSFER_FUNCTION_ST2084_PQ,
+        .primariesNameSet = true,
+        .primariesNamed   = CM_PRIMARIES_BT2020,
+        .primaries        = getPrimaries(CM_PRIMARIES_BT2020),
+        .luminances       = {.min = 0.005F, .max = 4000, .reference = 203},
+    };
+    src.luminancesExplicit = true;
+
+    EXPECT_FLOAT_EQ(computeCMSettings(surfaceIntoWorkBuffer(CImageDescription::from(src), hdrWorkBuffer(1000))).maxLuminance, 4000.F);
+}
+
+// maxCLL describes the brightest pixel actually present, so it beats everything else.
+TEST(CMPolicy, maxCLLTakesPrecedence) {
+    auto src = SImageDescription{
+        .transferFunction    = CM_TRANSFER_FUNCTION_ST2084_PQ,
+        .primariesNameSet    = true,
+        .primariesNamed      = CM_PRIMARIES_BT2020,
+        .primaries           = getPrimaries(CM_PRIMARIES_BT2020),
+        .luminances          = {.min = 0.005F, .max = 10000, .reference = 203},
+        .masteringLuminances = {.min = 0.F, .max = 4000},
+        .maxCLL              = 600,
+    };
+    src.luminancesExplicit = true;
+
+    EXPECT_FLOAT_EQ(computeCMSettings(surfaceIntoWorkBuffer(CImageDescription::from(src), hdrWorkBuffer(1000))).maxLuminance, 600.F);
+}
+
+// ... and the mastering display comes next, ahead of the declared range.
+TEST(CMPolicy, masteringLuminanceBeatsTheDeclaredRange) {
+    auto src = SImageDescription{
+        .transferFunction    = CM_TRANSFER_FUNCTION_ST2084_PQ,
+        .primariesNameSet    = true,
+        .primariesNamed      = CM_PRIMARIES_BT2020,
+        .primaries           = getPrimaries(CM_PRIMARIES_BT2020),
+        .luminances          = {.min = 0.005F, .max = 10000, .reference = 203},
+        .masteringLuminances = {.min = 0.F, .max = 4000},
+    };
+    src.luminancesExplicit = true;
+
+    EXPECT_FLOAT_EQ(computeCMSettings(surfaceIntoWorkBuffer(CImageDescription::from(src), hdrWorkBuffer(1000))).maxLuminance, 4000.F);
+}
+
+// SDR sources are unaffected: their luminances.max is a real number, not an encoding ceiling.
+TEST(CMPolicy, sdrSourcePeakIsUnchanged) {
+    auto inputs = surfaceIntoWorkBuffer(sdrSurface(), hdrWorkBuffer(1000));
+    // Scaled by the reference ratio, as before: 80 * 203/80.
+    EXPECT_FLOAT_EQ(computeCMSettings(inputs).maxLuminance, 203.F);
+}
+
+// Descriptions that differ only in mastering metadata are not interchangeable, because that
+// metadata now selects the tone mapping source peak.
+TEST(CMPolicy, needsCMDistinguishesMasteringMetadata) {
+    auto a = SImageDescription{
+        .transferFunction = CM_TRANSFER_FUNCTION_ST2084_PQ,
+        .primariesNameSet = true,
+        .primariesNamed   = CM_PRIMARIES_BT2020,
+        .primaries        = getPrimaries(CM_PRIMARIES_BT2020),
+        .luminances       = {.min = 0.005F, .max = 10000, .reference = 203},
+    };
+    auto b   = a;
+    b.maxCLL = 600;
+
+    EXPECT_TRUE(CImageDescription::from(a)->needsCM(CImageDescription::from(b)));
 }

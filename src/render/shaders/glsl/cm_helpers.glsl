@@ -224,7 +224,7 @@ vec4
 #endif
 #if USE_TONEMAP
                        ,
-                       float maxLuminance, float dstMaxLuminance, float dstRefLuminance, float srcRefLuminance, int tonemapMode
+                       float maxLuminance, float dstMaxLuminance, float dstRefLuminance, float srcRefLuminance, vec4 eetfParams, int tonemapMode
 #endif
 #if USE_SDR_MOD
                        ,
@@ -246,11 +246,25 @@ vec4
     pixColor.rgb = convertMatrix * pixColor.rgb;
     if (srcTF != CM_TRANSFER_FUNCTION_LINEAR)
         pixColor = toNit(pixColor, srcTFRange);
+
+    // Everything from here to the premultiply operates on unpremultiplied absolute light, which
+    // is the only space in which any of it means what it says.
+    //
+    // Tone mapping a premultiplied colour maps a translucent surface as though it were dimmer,
+    // landing it on a different part of the curve than the same colour at full opacity. And a
+    // brightness multiplier or a saturation mix applied after the destination encoding is not a
+    // brightness or saturation change at all: against PQ, a factor of two on the code value is
+    // roughly a factor of sixty on the light.
+#if USE_TONEMAP
+    pixColor = tonemap(pixColor, dstxyz, maxLuminance, dstMaxLuminance, dstRefLuminance, srcRefLuminance, eetfParams, tonemapMode);
+#endif
+#if USE_SDR_MOD
+    pixColor = saturate(pixColor, dstxyz, sdrSaturation);
+    pixColor.rgb *= sdrBrightnessMultiplier;
+#endif
+
     pixColor.a = finalAlpha;
     pixColor.rgb *= pixColor.a;
-#if USE_TONEMAP
-    pixColor = tonemap(pixColor, dstxyz, maxLuminance, dstMaxLuminance, dstRefLuminance, srcRefLuminance, tonemapMode);
-#endif
 
 #if USE_MIRROR
     // TODO HDR -> SDR tonemap
@@ -258,10 +272,6 @@ vec4
                                      srcTF == CM_TRANSFER_FUNCTION_GAMMA22 || srcTF == CM_TRANSFER_FUNCTION_SRGB ? srcTFRange : vec2(SDR_MIN_LUMINANCE, SDR_MAX_LUMINANCE));
 #endif
     pixColor = fromLinearNit(pixColor, dstTF, dstTFRange);
-#if USE_SDR_MOD
-    pixColor = saturate(pixColor, dstxyz, sdrSaturation);
-    pixColor.rgb *= sdrBrightnessMultiplier;
-#endif
 #endif
 
 #if USE_MIRROR

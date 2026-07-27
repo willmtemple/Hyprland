@@ -33,10 +33,13 @@ namespace Render::Test {
         float                dstRefLuminance = 0.F;
         float                maxLuminance    = 0.F;
         float                dstMaxLuminance = 0.F;
-        int                  tonemapMode     = 1;
-        float                sdrSaturation   = 1.F;
-        float                sdrBrightness   = 1.F;
-        float                alpha           = 1.F;
+        // srcBlack, srcPeak, dstBlack, dstPeak as PQ code values. Defaults to the full range so a
+        // test that does not care about tone mapping is unaffected.
+        std::array<float, 4> eetfParams{0.F, 1.F, 0.F, 1.F};
+        int                  tonemapMode   = 1;
+        float                sdrSaturation = 1.F;
+        float                sdrBrightness = 1.F;
+        float                alpha         = 1.F;
     };
 
     // A headless GLES 3.0 context over surfaceless EGL, so the real shader sources can be

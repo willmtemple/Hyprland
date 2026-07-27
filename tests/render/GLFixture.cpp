@@ -217,6 +217,12 @@ static void setUniform2f(GLuint program, const char* name, const std::array<floa
         glUniform2f(LOC, value[0], value[1]);
 }
 
+static void setUniform4f(GLuint program, const char* name, const std::array<float, 4>& value) {
+    const auto LOC = glGetUniformLocation(program, name);
+    if (LOC >= 0)
+        glUniform4f(LOC, value[0], value[1], value[2], value[3]);
+}
+
 // Uploads a row-major 3x3 the same way CHyprOpenGLImpl::passCMUniforms does, so the tests see
 // the same orientation the renderer produces. Getting this wrong is precisely the class of bug
 // F-01 was, so it deliberately reuses the renderer's convention rather than inventing one.
@@ -269,6 +275,7 @@ std::vector<SPixel> CGLTestFixture::run(ePreparedFragmentShader frag, ShaderFeat
     setUniform1f(PROGRAM, "dstRefLuminance", settings.dstRefLuminance);
     setUniform1f(PROGRAM, "maxLuminance", settings.maxLuminance);
     setUniform1f(PROGRAM, "dstMaxLuminance", settings.dstMaxLuminance);
+    setUniform4f(PROGRAM, "eetfParams", settings.eetfParams);
     setUniform1i(PROGRAM, "tonemapMode", settings.tonemapMode);
     setUniform1f(PROGRAM, "sdrSaturation", settings.sdrSaturation);
     setUniform1f(PROGRAM, "sdrBrightnessMultiplier", settings.sdrBrightness);

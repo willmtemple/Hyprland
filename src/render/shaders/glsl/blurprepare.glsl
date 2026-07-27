@@ -18,12 +18,13 @@ vec4 blurPrepare(vec4 pixColor, float contrast, float brightness
 #endif
 ) {
 #if USE_CM
-    if (sourceTF == CM_TRANSFER_FUNCTION_ST2084_PQ) {
-        pixColor.rgb /= sdrBrightnessMultiplier;
-    }
     pixColor.rgb = convertMatrix * toLinearRGB(pixColor.rgb, sourceTF);
     pixColor     = toNit(pixColor, srcTFRange);
-    pixColor     = fromLinearNit(pixColor, targetTF, dstTFRange);
+    // Undo the SDR brightness multiplier the work buffer was written with, so the blur is taken
+    // of the unmodified image. It is applied in linear light now, so it is undone there too.
+    if (sourceTF == CM_TRANSFER_FUNCTION_ST2084_PQ && sdrBrightnessMultiplier > 0.0)
+        pixColor.rgb /= sdrBrightnessMultiplier;
+    pixColor = fromLinearNit(pixColor, targetTF, dstTFRange);
 #endif
 
     // contrast

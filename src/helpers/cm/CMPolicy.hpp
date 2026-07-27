@@ -5,6 +5,12 @@
 #include "../../render/types.hpp"
 
 namespace NColorManagement {
+    // The peak to assume for HDR content that never declared one. 10000 cd/m2 is the ceiling of
+    // ST 2084, not a plausible mastering peak - essentially all real PQ content is graded at
+    // 1000 or 4000 - and assuming the ceiling makes the tone curve compress content that did not
+    // need it. See sourcePeakLuminance().
+    inline constexpr uint32_t DEFAULT_UNKNOWN_HDR_PEAK = 1000;
+
     // Everything the colour management policy needs in order to decide how one image description
     // should be converted into another.
     //

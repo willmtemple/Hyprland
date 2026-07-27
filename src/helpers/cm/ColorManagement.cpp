@@ -126,8 +126,11 @@ bool CImageDescription::needsCM(WP<const CImageDescription> target) const {
         //|| m_imageDescription.transferFunctionPower != target->m_imageDescription.transferFunctionPower // TODO unsupported
         || m_imageDescription.getPrimaries() != target->m_imageDescription.getPrimaries() //
         // || m_imageDescription.masteringPrimaries != target->m_imageDescription.masteringPrimaries // TODO unused
-        || m_imageDescription.luminances != target->m_imageDescription.luminances //
-        // || m_imageDescription.masteringLuminances != target->m_imageDescription.masteringLuminances // TODO unused
+        || m_imageDescription.luminances != target->m_imageDescription.luminances                     //
+        // these feed the tone mapper's source peak, so two descriptions differing only in them
+        // are not interchangeable
+        || m_imageDescription.masteringLuminances != target->m_imageDescription.masteringLuminances //
+        || m_imageDescription.maxCLL != target->m_imageDescription.maxCLL                           //
         ;
 }
 

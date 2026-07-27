@@ -243,6 +243,11 @@ namespace NColorManagement {
                 return min == l2.min && max == l2.max && reference == l2.reference;
             }
         } luminances;
+        // Whether the client actually declared luminances, as opposed to us filling them in from
+        // the transfer function. A PQ description that never had them set carries max = 10000,
+        // which is the ceiling of the encoding rather than anything about the content, and tone
+        // mapping must not treat the two cases alike. See sourcePeakLuminance().
+        bool luminancesExplicit = false;
         struct SPCMasteringLuminances {
             float    min = 0;
             uint32_t max = 0;
@@ -269,8 +274,8 @@ namespace NColorManagement {
 
             return isWindows == d2.isWindows && transferFunction == d2.transferFunction && transferFunctionPower == d2.transferFunctionPower &&
                 (primariesNameSet == d2.primariesNameSet && (primariesNameSet ? primariesNamed == d2.primariesNamed : primaries == d2.primaries)) &&
-                masteringPrimaries == d2.masteringPrimaries && luminances == d2.luminances && masteringLuminances == d2.masteringLuminances && maxCLL == d2.maxCLL &&
-                maxFALL == d2.maxFALL;
+                masteringPrimaries == d2.masteringPrimaries && luminances == d2.luminances && luminancesExplicit == d2.luminancesExplicit &&
+                masteringLuminances == d2.masteringLuminances && maxCLL == d2.maxCLL && maxFALL == d2.maxFALL;
         }
 
         const SPCPRimaries& getPrimaries() const {
