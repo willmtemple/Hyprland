@@ -213,9 +213,10 @@ TEST_F(ShaderConformance, saturateMatchesCpuReference) {
 
 // F-02: the tone curve must not darken content that already fits in the display's range.
 //
-// Reference white is the anchor of the whole image. The extended-Reinhard curve normalises so
-// that reference white sits at r = 1, and Reinhard maps 1 to about 0.5 - so diffuse white lands
-// at roughly half its intended luminance whenever any compression is active.
+// Reference white is the anchor of the whole image. The extended-Reinhard curve has no anchor
+// there, so diffuse white is pulled down whenever any compression is active - by a factor that
+// depends on the source peak. The case below (1000 nits into 427) lands 203 at 133; a source
+// declaring the PQ ceiling instead lands it at 104.
 TEST_F(ShaderConformance, tonemapPreservesReferenceWhite) {
     // 1000 nit content on a 427 nit display, the realistic case for a consumer HDR panel.
     const auto                SETTINGS = hdrSurfaceToWorkBuffer(1000.F, 427.F);
@@ -236,7 +237,8 @@ TEST_F(ShaderConformance, tonemapPreservesReferenceWhite) {
 //
 // The work buffer is BT.709 while the content is BT.2020, so out-of-gamut colours legitimately
 // carry negative components. tonemap() ends with clamp(colour, 0.0, dstMaxLuminance), which
-// zeroes them - collapsing the whole BT.2020 gamut to sRGB whenever tone mapping is compiled in.
+// zeroes them - flattening everything outside BT.709 onto the BT.709 hull whenever tone mapping
+// is compiled in. The 709 subset survives; the wide-gamut part of BT.2020 does not.
 TEST_F(ShaderConformance, tonemapPreservesWideGamutPrimaries) {
     const auto SETTINGS = hdrSurfaceToWorkBuffer(1000.F, 427.F);
 
@@ -443,7 +445,7 @@ TEST_F(ShaderConformance, tonemapFollowsBT2390) {
 }
 
 // Below the knee the curve must be exactly identity - that is the property the previous
-// extended-Reinhard lacked, and the reason diffuse white was landing at half its luminance.
+// extended-Reinhard lacked, and the reason diffuse white was landing short of its luminance.
 TEST_F(ShaderConformance, tonemapIsIdentityBelowTheKnee) {
     const auto SETTINGS = hdrSurfaceToWorkBuffer(4000.F, 1000.F);
 

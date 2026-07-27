@@ -117,9 +117,9 @@ SCMSettings NColorManagement::computeCMSettings(const SCMPolicyInputs& inputs) {
     // the display in front of the user:
     //
     //   white -> the destination's reference luminance, so the desktop and HDR content share a
-    //            diffuse white. The old 80 cd/m2 default sat 2.5 stops below the 203 cd/m2 that
-    //            HDR reference white is fixed at, which is why the desktop visibly dimmed the
-    //            moment HDR engaged.
+    //            diffuse white. The old 80 cd/m2 default sat 2.54x below the 203 cd/m2 BT.2408
+    //            puts HDR reference white at, which is why the desktop visibly dimmed the moment
+    //            HDR engaged.
     //   black -> the destination's black. The old 0.2 cd/m2 default is an LCD-era floor; on a
     //            panel whose black is zero it lifts SDR black to PQ code 21 of 255.
     //

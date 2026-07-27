@@ -45,10 +45,10 @@ const mat3 ICtCpPQInv = mat3(                                                //
 //
 // The intermediate this runs in is extended-range: a colour outside the destination primaries is
 // represented by a negative component, and BT.2020 content in a BT.709 work buffer is full of
-// them - BT.2020 red is (1.6605, -0.1246, -0.0182) there. Clamping to 0 zeroes those, which
-// silently collapses the whole wide gamut to the work buffer's primaries. Only the high end
-// needs bounding here; anything out of gamut is resolved when the colour is converted into the
-// output primaries and encoded.
+// them - BT.2020 red is (1.6605, -0.1246, -0.0182) there. Clamping to 0 zeroes those, flattening
+// every colour outside the work buffer's primaries onto their hull. Only the high end needs
+// bounding here; anything out of gamut is resolved when the colour is converted into the output
+// primaries and encoded.
 vec4 limitToPeak(vec4 color, float dstMaxLuminance) {
     return vec4(min(color.rgb, vec3(dstMaxLuminance)), color[3]);
 }

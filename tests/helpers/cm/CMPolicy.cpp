@@ -323,8 +323,8 @@ TEST(CMPolicy, needsCMDistinguishesMasteringMetadata) {
 }
 
 // F-05: an SDR surface promoted into HDR must land on the destination's diffuse white, not on a
-// reference CRT's 80 cd/m2. The two differing by 2.5 stops is why the desktop dimmed when HDR
-// engaged.
+// reference CRT's 80 cd/m2. The two differing by a factor of 2.54 is why the desktop dimmed when
+// HDR engaged.
 TEST(CMPolicy, autoSDRWhiteMatchesTheDestinationReference) {
     auto inputs            = surfaceIntoWorkBuffer(sdrSurface(), hdrWorkBuffer(1000));
     inputs.sdrMinLuminance = -1.F; // auto
