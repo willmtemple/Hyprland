@@ -321,3 +321,49 @@ TEST(CMPolicy, needsCMDistinguishesMasteringMetadata) {
 
     EXPECT_TRUE(CImageDescription::from(a)->needsCM(CImageDescription::from(b)));
 }
+
+// F-05: an SDR surface promoted into HDR must land on the destination's diffuse white, not on a
+// reference CRT's 80 cd/m2. The two differing by 2.5 stops is why the desktop dimmed when HDR
+// engaged.
+TEST(CMPolicy, autoSDRWhiteMatchesTheDestinationReference) {
+    auto inputs            = surfaceIntoWorkBuffer(sdrSurface(), hdrWorkBuffer(1000));
+    inputs.sdrMinLuminance = -1.F; // auto
+    inputs.sdrMaxLuminance = -1;
+
+    const auto SETTINGS = computeCMSettings(inputs);
+    EXPECT_FLOAT_EQ(SETTINGS.srcTFRange.max, 203.F) << "SDR white should meet HDR reference white";
+}
+
+// F-06: and on the destination's black, not an LCD-era 0.2 cd/m2 floor.
+TEST(CMPolicy, autoSDRBlackMatchesTheDestinationBlack) {
+    auto inputs            = surfaceIntoWorkBuffer(sdrSurface(), hdrWorkBuffer(1000));
+    inputs.sdrMinLuminance = -1.F;
+    inputs.sdrMaxLuminance = -1;
+
+    // hdrWorkBuffer declares a 0.005 cd/m2 black.
+    EXPECT_FLOAT_EQ(computeCMSettings(inputs).srcTFRange.min, 0.005F);
+}
+
+// An explicit setting still wins over auto, in both directions.
+TEST(CMPolicy, explicitSDRLuminanceOverridesAuto) {
+    auto inputs            = surfaceIntoWorkBuffer(sdrSurface(), hdrWorkBuffer(1000));
+    inputs.sdrMinLuminance = 0.F;
+    inputs.sdrMaxLuminance = 350;
+
+    const auto SETTINGS = computeCMSettings(inputs);
+    EXPECT_FLOAT_EQ(SETTINGS.srcTFRange.min, 0.F);
+    EXPECT_FLOAT_EQ(SETTINGS.srcTFRange.max, 350.F);
+}
+
+// Auto must not touch anything outside the SDR -> HDR path: an SDR desktop keeps the transfer
+// function's own defaults, so no existing SDR setup changes.
+TEST(CMPolicy, autoDoesNotAffectSDROutputs) {
+    auto inputs            = surfaceIntoWorkBuffer(sdrSurface(), sdrSurface());
+    inputs.monitorTF       = CM_TRANSFER_FUNCTION_SRGB;
+    inputs.sdrMinLuminance = -1.F;
+    inputs.sdrMaxLuminance = -1;
+
+    const auto SETTINGS = computeCMSettings(inputs);
+    EXPECT_FLOAT_EQ(SETTINGS.srcTFRange.min, 0.2F);
+    EXPECT_FLOAT_EQ(SETTINGS.srcTFRange.max, 80.F);
+}

@@ -149,12 +149,12 @@ namespace {
              p.rule().m_supportsHDR = sc<int>(*sc<const Config::INTEGER*>(v->data()));
              return true;
          }},
-        {"sdr_min_luminance", []() -> ILuaConfigValue* { return new CLuaConfigFloat(0.2F); },
+        {"sdr_min_luminance", []() -> ILuaConfigValue* { return new CLuaConfigFloat(-1.F); },
          [](ILuaConfigValue* v, CMonitorRuleParser& p) {
              p.rule().m_sdrMinLuminance = *sc<const Config::FLOAT*>(v->data());
              return true;
          }},
-        {"sdr_max_luminance", []() -> ILuaConfigValue* { return new CLuaConfigInt(80); },
+        {"sdr_max_luminance", []() -> ILuaConfigValue* { return new CLuaConfigInt(-1); },
          [](ILuaConfigValue* v, CMonitorRuleParser& p) {
              p.rule().m_sdrMaxLuminance = sc<int>(*sc<const Config::INTEGER*>(v->data()));
              return true;

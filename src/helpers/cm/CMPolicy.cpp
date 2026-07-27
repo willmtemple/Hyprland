@@ -109,6 +109,24 @@ SCMSettings NColorManagement::computeCMSettings(const SCMPolicyInputs& inputs) {
 
     const bool NEEDS_MOD = NEEDS_SDR_MOD && ((inputs.sdrSaturation > 0 && inputs.sdrSaturation != 1.0F) || (inputs.sdrBrightness > 0 && inputs.sdrBrightness != 1.0F));
 
+    // Resolve the SDR luminance overrides.
+    //
+    // A negative config value means "auto". When SDR content is being promoted into an HDR
+    // target, auto means match the destination rather than fall back to the transfer function's
+    // own defaults, because those defaults describe a 1996 reference CRT and say nothing about
+    // the display in front of the user:
+    //
+    //   white -> the destination's reference luminance, so the desktop and HDR content share a
+    //            diffuse white. The old 80 cd/m2 default sat 2.5 stops below the 203 cd/m2 that
+    //            HDR reference white is fixed at, which is why the desktop visibly dimmed the
+    //            moment HDR engaged.
+    //   black -> the destination's black. The old 0.2 cd/m2 default is an LCD-era floor; on a
+    //            panel whose black is zero it lifts SDR black to PQ code 21 of 255.
+    //
+    // Outside the SDR -> HDR path nothing is overridden, exactly as before.
+    const float SDR_MIN = !NEEDS_SDR_MOD ? -1.F : (inputs.sdrMinLuminance >= 0 ? inputs.sdrMinLuminance : DST.luminances.min);
+    const int   SDR_MAX = !NEEDS_SDR_MOD ? -1 : (inputs.sdrMaxLuminance >= 0 ? inputs.sdrMaxLuminance : sc<int>(DST.luminances.reference));
+
     // The shader re-tests this against the value it is handed, so the decision here has to be
     // made on the same number. Deciding on the unscaled peak and uploading the scaled one lets
     // the two disagree: when they do, SH_FEAT_TONEMAP is not compiled at all and nothing bounds
@@ -119,8 +137,8 @@ SCMSettings NColorManagement::computeCMSettings(const SCMPolicyInputs& inputs) {
     return SCMSettings{
         .sourceTF        = resolveSourceTF(inputs),
         .targetTF        = DST.transferFunction,
-        .srcTFRange      = {.min = SRC.getTFMinLuminance(NEEDS_SDR_MOD ? inputs.sdrMinLuminance : -1), .max = SRC.getTFMaxLuminance(NEEDS_SDR_MOD ? inputs.sdrMaxLuminance : -1)},
-        .dstTFRange      = {.min = DST.getTFMinLuminance(NEEDS_SDR_MOD ? inputs.sdrMinLuminance : -1), .max = DST.getTFMaxLuminance(NEEDS_SDR_MOD ? inputs.sdrMaxLuminance : -1)},
+        .srcTFRange      = {.min = SRC.getTFMinLuminance(SDR_MIN), .max = SRC.getTFMaxLuminance(SDR_MAX)},
+        .dstTFRange      = {.min = DST.getTFMinLuminance(SDR_MIN), .max = DST.getTFMaxLuminance(SDR_MAX)},
         .srcRefLuminance = SRC.luminances.reference,
         .dstRefLuminance = DST.luminances.reference,
         .convertMatrix   = matrix.mat(),
@@ -130,8 +148,8 @@ SCMSettings NColorManagement::computeCMSettings(const SCMPolicyInputs& inputs) {
         .maxLuminance            = NEEDS_TONEMAP && inputs.tonemapMode == 2 ? sc<float>(DST_MAX_LUMINANCE) : SCALED_MAX_LUMINANCE,
         .dstMaxLuminance         = sc<float>(DST_MAX_LUMINANCE),
         .dstPrimaries2XYZ        = toXYZ.mat(),
-        .eetfParams              = {pqFromNits(SRC.getTFMinLuminance(NEEDS_SDR_MOD ? inputs.sdrMinLuminance : -1)), pqFromNits(SCALED_MAX_LUMINANCE),
-                                    pqFromNits(DST.getTFMinLuminance(NEEDS_SDR_MOD ? inputs.sdrMinLuminance : -1)), pqFromNits(sc<float>(DST_MAX_LUMINANCE))},
+        .eetfParams              = {pqFromNits(SRC.getTFMinLuminance(SDR_MIN)), pqFromNits(SCALED_MAX_LUMINANCE), pqFromNits(DST.getTFMinLuminance(SDR_MIN)),
+                                    pqFromNits(sc<float>(DST_MAX_LUMINANCE))},
         .needsSDRmod             = NEEDS_MOD,
         .sdrSaturation           = NEEDS_SDR_MOD && inputs.sdrSaturation > 0 ? inputs.sdrSaturation : 1.0F,
         .sdrBrightnessMultiplier = NEEDS_SDR_MOD && inputs.sdrBrightness > 0 ? inputs.sdrBrightness : 1.0F,
