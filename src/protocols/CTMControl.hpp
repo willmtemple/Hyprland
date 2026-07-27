@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <vector>
 #include <cstdint>
 #include "WaylandProtocol.hpp"
@@ -17,6 +18,8 @@ class CHyprlandCTMControlResource {
     void block();
 
   private:
+    void                                    storeCTM(wl_resource* output, const std::array<float, 9>& mat);
+
     UP<CHyprlandCtmControlManagerV1>        m_resource;
 
     std::unordered_map<std::string, Mat3x3> m_ctms;

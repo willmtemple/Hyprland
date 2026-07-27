@@ -19,32 +19,55 @@ CHyprlandCTMControlResource::CHyprlandCTMControlResource(UP<CHyprlandCtmControlM
 
     m_resource->setSetCtmForOutput([this](CHyprlandCtmControlManagerV1* r, wl_resource* output, wl_fixed_t mat0, wl_fixed_t mat1, wl_fixed_t mat2, wl_fixed_t mat3, wl_fixed_t mat4,
                                           wl_fixed_t mat5, wl_fixed_t mat6, wl_fixed_t mat7, wl_fixed_t mat8) {
+        // A blocked manager is ignored silently, so this precedes validation: posting a protocol
+        // error would not be silent.
         if (m_blocked)
             return;
 
-        const auto OUTPUTRESOURCE = CWLOutputResource::fromResource(output);
-
-        if UNLIKELY (!OUTPUTRESOURCE)
-            return; // ?!
-
-        const auto PMONITOR = OUTPUTRESOURCE->m_monitor.lock();
-
-        if UNLIKELY (!PMONITOR)
-            return; // ?!?!
-
+        // Version 1 and 2 semantics, kept exactly as specified: elements are [0, inf) and
+        // anything else is a protocol error. The restriction is why version 3 exists, but this
+        // request's contract does not change - see setSetCtmForOutputPrecise below.
         const std::array<float, 9> MAT = {wl_fixed_to_double(mat0), wl_fixed_to_double(mat1), wl_fixed_to_double(mat2), wl_fixed_to_double(mat3), wl_fixed_to_double(mat4),
                                           wl_fixed_to_double(mat5), wl_fixed_to_double(mat6), wl_fixed_to_double(mat7), wl_fixed_to_double(mat8)};
 
-        for (auto& el : MAT) {
+        for (const auto& el : MAT) {
             if (!std::isfinite(el) || el < 0.F) {
                 m_resource->error(HYPRLAND_CTM_CONTROL_MANAGER_V1_ERROR_INVALID_MATRIX, "a matrix component was invalid");
                 return;
             }
         }
 
-        m_ctms[PMONITOR->m_name] = MAT;
+        storeCTM(output, MAT);
+    });
 
-        LOGM(Log::DEBUG, "CTM set for output {}: {}", PMONITOR->m_name, m_ctms.at(PMONITOR->m_name).toString());
+    m_resource->setSetCtmForOutputPrecise([this](CHyprlandCtmControlManagerV1* r, wl_resource* output, int32_t mat0, int32_t mat1, int32_t mat2, int32_t mat3, int32_t mat4,
+                                                 int32_t mat5, int32_t mat6, int32_t mat7, int32_t mat8) {
+        if (m_blocked)
+            return;
+
+        // Version 3. Elements arrive as the value times 1e6, and may be negative.
+        //
+        // A colour transform that is more than a per-channel gain has negative off-diagonal
+        // terms: a chromatic adaptation expressed in RGB - which is what a night light actually
+        // is - carries them, as does any conversion between primaries. drm_color_ctm is
+        // sign-magnitude precisely so that it can carry them, and the animation lerps all nine
+        // elements without caring about sign, so nothing below this point needed changing.
+        constexpr float            SCALE = 1e-6F;
+
+        const std::array<float, 9> MAT = {sc<float>(mat0) * SCALE, sc<float>(mat1) * SCALE, sc<float>(mat2) * SCALE, sc<float>(mat3) * SCALE, sc<float>(mat4) * SCALE,
+                                          sc<float>(mat5) * SCALE, sc<float>(mat6) * SCALE, sc<float>(mat7) * SCALE, sc<float>(mat8) * SCALE};
+
+        // A sanity bound against garbage rather than a colorimetric limit; real transforms stay
+        // well inside it, BT.2020 to BT.709 peaking at about 1.7.
+        constexpr float MAX_COMPONENT = 16.F;
+        for (const auto& el : MAT) {
+            if (!std::isfinite(el) || std::abs(el) > MAX_COMPONENT) {
+                m_resource->error(HYPRLAND_CTM_CONTROL_MANAGER_V1_ERROR_INVALID_MATRIX, "a matrix component was invalid");
+                return;
+            }
+        }
+
+        storeCTM(output, MAT);
     });
 
     m_resource->setCommit([this](CHyprlandCtmControlManagerV1* r) {
@@ -62,6 +85,27 @@ CHyprlandCTMControlResource::CHyprlandCTMControlResource(UP<CHyprlandCtmControlM
             PROTO::ctm->setCTM(m, m_ctms.at(m->m_name));
         }
     });
+}
+
+// Shared tail of both set_ctm_for_output requests: everything after validation, which is the same
+// for either encoding.
+void CHyprlandCTMControlResource::storeCTM(wl_resource* output, const std::array<float, 9>& mat) {
+    if (m_blocked)
+        return;
+
+    const auto OUTPUTRESOURCE = CWLOutputResource::fromResource(output);
+
+    if UNLIKELY (!OUTPUTRESOURCE)
+        return; // ?!
+
+    const auto PMONITOR = OUTPUTRESOURCE->m_monitor.lock();
+
+    if UNLIKELY (!PMONITOR)
+        return; // ?!?!
+
+    m_ctms[PMONITOR->m_name] = mat;
+
+    LOGM(Log::DEBUG, "CTM set for output {}: {}", PMONITOR->m_name, m_ctms.at(PMONITOR->m_name).toString());
 }
 
 void CHyprlandCTMControlResource::block() {
