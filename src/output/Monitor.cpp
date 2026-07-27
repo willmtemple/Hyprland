@@ -62,6 +62,9 @@
 #include <vector>
 #include <algorithm>
 
+static constexpr auto FORMATS_10BIT = std::to_array<uint32_t>({DRM_FORMAT_XRGB2101010, DRM_FORMAT_XBGR2101010});
+static constexpr auto FORMATS_8BIT  = std::to_array<uint32_t>({DRM_FORMAT_XRGB8888, DRM_FORMAT_XBGR8888});
+
 using namespace Hyprutils::String;
 using namespace Hyprutils::Utils;
 using namespace Hyprutils::OS;
@@ -647,6 +650,9 @@ void CMonitor::applyCMType(NCMType::eCMType cmType, NTransferFunction::eTF cmSdr
         if (PROTO::colorManagement)
             PROTO::colorManagement->onMonitorImageDescriptionChanged(m_self);
         m_blurFBDirty = true;
+        // The state that decides the bit depth just moved, so a previous failed attempt says
+        // nothing about this one.
+        m_attempted10Bit.reset();
     }
 }
 
@@ -978,14 +984,12 @@ bool CMonitor::applyMonitorRule(Config::CMonitorRule&& pMonitorRule) {
 
     m_pixelSize = m_size;
 
-    static constexpr auto formats10bit = std::to_array<uint32_t>({DRM_FORMAT_XRGB2101010, DRM_FORMAT_XBGR2101010});
-    static constexpr auto formats8bit  = std::to_array<uint32_t>({DRM_FORMAT_XRGB8888, DRM_FORMAT_XBGR8888});
-
-    const bool            set10bit = RULE->m_enable10bit && trySetFormat(formats10bit);
+    const bool set10bit = RULE->m_enable10bit && trySetFormat(FORMATS_10BIT);
     if (!set10bit)
-        trySetFormat(formats8bit);
+        trySetFormat(FORMATS_8BIT);
 
-    m_enabled10bit = set10bit;
+    m_enabled10bit   = set10bit;
+    m_attempted10Bit = RULE->m_enable10bit;
 
     if (autoScale)
         m_scale = getDefaultScale();
@@ -2810,6 +2814,68 @@ WP<CMonitorResources> CMonitor::resources() {
         m_resources->setImageDescription(DESC);
 
     return m_resources;
+}
+
+bool CMonitor::wants10Bit() {
+    // An explicit bitdepth in the monitor rule always wins: the user asked for something.
+    if (m_activeMonitorRule.m_enable10bit)
+        return true;
+
+    // Otherwise the colour management state decides. PQ at 8 bits per channel is unusable - the
+    // SDR portion of the range alone lands in roughly a hundred code values, so every gradient,
+    // shadow and blur bands visibly. Wide gamut has the same problem to a lesser degree.
+    return wantsWideColor();
+}
+
+bool CMonitor::applyPendingBitDepthChange() {
+    m_pendingBitDepthChange = false;
+
+    const bool WANT_10BIT = wants10Bit();
+    if (WANT_10BIT == m_enabled10bit)
+        return false;
+
+    // Remember what we tried regardless of the outcome, so a link that cannot carry the deeper
+    // format is not retried on every single frame.
+    m_attempted10Bit = WANT_10BIT;
+
+    const uint32_t PREVIOUS  = m_drmFormat;
+    const bool     WAS_10BIT = m_enabled10bit;
+
+    // A ladder, not a switch: a link with no headroom for the deeper format has to keep working
+    // at the shallower one rather than losing the output. trySetFormat only does a test commit,
+    // so a rejected format costs nothing.
+    const bool GOT_10BIT = WANT_10BIT && trySetFormat(FORMATS_10BIT);
+    if (!GOT_10BIT && !trySetFormat(FORMATS_8BIT)) {
+        // Neither worked, which should be impossible given we were scanning out a moment ago.
+        // Put back what we had and leave the depth alone.
+        m_output->state->setFormat(PREVIOUS);
+        m_drmFormat = PREVIOUS;
+        Log::logger->log(Log::ERR, "output {}: no usable format while changing bit depth, keeping {}", m_name, drmFormatToString(PREVIOUS));
+        return false;
+    }
+
+    m_enabled10bit = GOT_10BIT;
+
+    if (WANT_10BIT && !GOT_10BIT) {
+        Log::logger->log(Log::WARN, "output {}: 10 bit was requested for color management but the link rejected it, staying at 8 bit", m_name);
+        static bool shown = false;
+        if (!shown) {
+            Notification::overlay()->addNotification(I18n::i18nEngine()->localize(I18n::TXT_KEY_NOTIF_WIDE_COLOR_NOT_10B, {{"name", m_name}}), CHyprColor{}, 15000, ICON_WARNING);
+            shown = true;
+        }
+    }
+
+    if (WAS_10BIT == m_enabled10bit)
+        return false;
+
+    Log::logger->log(Log::DEBUG, "output {}: bit depth now {}", m_name, m_enabled10bit ? "10" : "8");
+
+    // Same teardown applyMonitorRule does for a bitdepth change: the framebuffers depend on it.
+    m_resources.reset();
+    if (g_pHyprRenderer && g_pHyprRenderer->glBackend())
+        g_pHyprRenderer->glBackend()->destroyMonitorResources(m_self);
+
+    return true;
 }
 
 bool CMonitor::trySetFormat(std::span<const uint32_t> formats) {

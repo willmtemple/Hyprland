@@ -323,20 +323,28 @@ namespace Monitor {
         bool applyMonitorRuleSoft(Config::CMonitorRule&& pMonitorRule);
 
         //
-        const Mat3x3&                                               getTransformMatrix();
-        const Mat3x3&                                               getScaleMatrix();
+        const Mat3x3& getTransformMatrix();
+        const Mat3x3& getScaleMatrix();
 
-        void                                                        debugLastPresentation(const std::string& message);
+        void          debugLastPresentation(const std::string& message);
 
-        bool                                                        supportsWideColor();
-        bool                                                        supportsHDR();
-        float                                                       minLuminance(float defaultValue = 0);
-        int                                                         maxLuminance(int defaultValue = 80);
-        int                                                         maxAvgLuminance(int defaultValue = 80);
-        float                                                       maxFALL();
-        float                                                       maxCLL();
+        bool          supportsWideColor();
+        bool          supportsHDR();
+        float         minLuminance(float defaultValue = 0);
+        int           maxLuminance(int defaultValue = 80);
+        int           maxAvgLuminance(int defaultValue = 80);
+        float         maxFALL();
+        float         maxCLL();
 
-        bool                                                        wantsWideColor();
+        bool          wantsWideColor();
+        // The bit depth the current colour management state needs. An explicit bitdepth in the
+        // monitor rule wins; otherwise wide gamut or HDR imply 10 bit, because PQ at 8 bits bands
+        // badly.
+        bool wants10Bit();
+        // Applies a pending bit depth change. Returns true if the depth actually moved. Called at
+        // the start of a frame rather than where the change is decided, because reconfiguring the
+        // swapchain mid-frame would discard the buffer the renderer already drew into.
+        bool                                                        applyPendingBitDepthChange();
         bool                                                        wantsHDR();
 
         bool                                                        inHDR();
@@ -369,8 +377,13 @@ namespace Monitor {
         NColorManagement::PImageDescription                                m_imageDescription = NColorManagement::CImageDescription::from(NColorManagement::SImageDescription{});
         bool                                                               m_noShaderCTM      = false; // sets drm CTM, restore needed
 
-        bool                                                               m_blurFBDirty        = true;
-        bool                                                               m_lastUsedFP16       = false;
+        bool                                                               m_blurFBDirty  = true;
+        bool                                                               m_lastUsedFP16 = false;
+        // Set when the colour management state wants a different bit depth than the one currently
+        // scanning out; consumed at the start of the next frame.
+        bool                                                               m_pendingBitDepthChange = false;
+        // The depth we last tried to set, so a link that rejects 10 bit is not retried every frame.
+        std::optional<bool>                                                m_attempted10Bit;
         bool                                                               m_blurFBShouldRender = false;
         std::vector<std::pair<WP<CWLSurfaceResource>, CHLBufferReference>> m_usedAsyncBuffers;
 

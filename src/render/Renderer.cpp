@@ -1981,6 +1981,10 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
         return;
     }
 
+    // Before anything is drawn, so the frame lands in the format we are about to scan out.
+    if (pMonitor->m_pendingBitDepthChange)
+        pMonitor->applyPendingBitDepthChange();
+
     if (!*PDAMAGEBLINK)
         damageBlinkCleanup = 0;
 
@@ -2353,17 +2357,18 @@ void IHyprRenderer::handleFullscreenSettings(PHLMONITOR pMonitor) {
     if (pMonitor->m_output->state->state().wideColorGamut != needsWCG) {
         Log::logger->log(Log::TRACE, "Setting wide color gamut {}", needsWCG ? "on" : "off");
         pMonitor->m_output->state->setWideColorGamut(needsWCG);
+    }
 
-        // FIXME do not trust enabled10bit, auto switch to 10bit and back if needed
-        if (needsWCG && !pMonitor->m_enabled10bit) {
-            Log::logger->log(Log::WARN, "Wide color gamut is enabled but the display is not in 10bit mode");
-            static bool shown = false;
-            if (!shown) {
-                Notification::overlay()->addNotification(I18n::i18nEngine()->localize(I18n::TXT_KEY_NOTIF_WIDE_COLOR_NOT_10B, {{"name", pMonitor->m_name}}), CHyprColor{}, 15000,
-                                                         ICON_WARNING);
-                shown = true;
-            }
-        }
+    // Entering HDR or wide gamut has to bring the scanout format with it: PQ at 8 bits per
+    // channel puts the whole SDR portion of the range into roughly a hundred code values, so
+    // gradients, shadows and blur band visibly.
+    //
+    // Deferred to the start of the next frame rather than done here. This runs immediately
+    // before the commit, and changing the format now would reconfigure the swapchain out from
+    // under the buffer the renderer has already drawn into, presenting undefined content.
+    if (pMonitor->wants10Bit() != pMonitor->m_enabled10bit && pMonitor->m_attempted10Bit != pMonitor->wants10Bit()) {
+        pMonitor->m_pendingBitDepthChange = true;
+        pMonitor->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_RENDER_MONITOR);
     }
 
     if (*PCT)
