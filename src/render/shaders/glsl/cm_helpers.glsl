@@ -258,6 +258,19 @@ vec4
 #if USE_TONEMAP
     pixColor = tonemap(pixColor, dstxyz, maxLuminance, dstMaxLuminance, dstRefLuminance, srcRefLuminance, eetfParams, tonemapMode);
 #endif
+
+#if USE_MIRROR
+    // Taken before the SDR appearance controls below. This copy is what screen sharing and
+    // screenshots consume, and sdrbrightness/sdrsaturation are adjustments for showing SDR
+    // content on an HDR panel, not properties of the content itself.
+    // TODO HDR -> SDR tonemap
+    vec4 mirrorColor = pixColor;
+    mirrorColor.a    = finalAlpha;
+    mirrorColor.rgb *= mirrorColor.a;
+    mirrorColor = fromLinearNit(mirrorColor, CM_TRANSFER_FUNCTION_SRGB,
+                                srcTF == CM_TRANSFER_FUNCTION_GAMMA22 || srcTF == CM_TRANSFER_FUNCTION_SRGB ? srcTFRange : vec2(SDR_MIN_LUMINANCE, SDR_MAX_LUMINANCE));
+#endif
+
 #if USE_SDR_MOD
     pixColor = saturate(pixColor, dstxyz, sdrSaturation);
     pixColor.rgb *= sdrBrightnessMultiplier;
@@ -265,12 +278,6 @@ vec4
 
     pixColor.a = finalAlpha;
     pixColor.rgb *= pixColor.a;
-
-#if USE_MIRROR
-    // TODO HDR -> SDR tonemap
-    vec4 mirrorColor = fromLinearNit(pixColor, CM_TRANSFER_FUNCTION_SRGB,
-                                     srcTF == CM_TRANSFER_FUNCTION_GAMMA22 || srcTF == CM_TRANSFER_FUNCTION_SRGB ? srcTFRange : vec2(SDR_MIN_LUMINANCE, SDR_MAX_LUMINANCE));
-#endif
     pixColor = fromLinearNit(pixColor, dstTF, dstTFRange);
 #endif
 

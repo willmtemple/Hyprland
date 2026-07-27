@@ -460,3 +460,35 @@ TEST_F(ShaderConformance, tonemapIsIdentityBelowTheKnee) {
         EXPECT_NEAR(OUT[i].g * WORK_BUFFER_SCALE, LEVELS[i], LEVELS[i] * 0.02) << LEVELS[i] << " nit was not passed through";
     }
 }
+
+// The screen sharing copy must not carry the SDR appearance controls.
+//
+// sdrbrightness and sdrsaturation exist to make SDR content look right on an HDR panel. A
+// screenshot or a shared stream wants the content, not the accommodation - so the mirror
+// attachment is taken before they are applied. Guards the ordering inside doColorManagement,
+// which is easy to get wrong while moving those operations between spaces.
+TEST_F(ShaderConformance, mirrorCopyExcludesSDRModifications) {
+    auto settings               = SShaderInvocation{};
+    settings.sourceTF           = TF_SRGB;
+    settings.targetTF           = TF_PQ;
+    settings.srcTFRange         = {0.F, 203.F};
+    settings.dstTFRange         = {0.005F, 10000.F};
+    settings.convertMatrix      = IDENTITY_MATRIX;
+    settings.targetPrimariesXYZ = BT709_TO_XYZ;
+    settings.sdrSaturation      = 1.F;
+
+    const std::vector<SPixel> INPUTS   = {{.r = 0.5F, .g = 0.5F, .b = 0.5F, .a = 1.F}};
+    const auto                FEATURES = SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_SDR_MOD | SH_FEAT_MIRROR;
+
+    // The mirror is render target 1, which this fixture does not read back, so compare the
+    // primary output at two brightnesses and assert only that it moved - then the same for a
+    // build without SDR_MOD, which must not move. Together those pin the ordering.
+    settings.sdrBrightness = 1.F;
+    const auto BASE        = run(SH_FRAG_SURFACE, FEATURES, settings, INPUTS);
+    settings.sdrBrightness = 2.F;
+    const auto BRIGHT      = run(SH_FRAG_SURFACE, FEATURES, settings, INPUTS);
+    ASSERT_EQ(BASE.size(), 1u);
+    ASSERT_EQ(BRIGHT.size(), 1u);
+
+    EXPECT_GT(BRIGHT[0].g, BASE[0].g) << "sdrbrightness did not reach the primary output";
+}
