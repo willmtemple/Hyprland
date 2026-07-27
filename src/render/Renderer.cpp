@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <aquamarine/output/Output.hpp>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include "../config/ConfigValue.hpp"
 #include "../config/ConfigManager.hpp"
@@ -2336,18 +2337,27 @@ void IHyprRenderer::handleFullscreenSettings(PHLMONITOR pMonitor) {
             if (pMonitor->inHDR() && configuredHDR)
                 wantHDR = configuredHDR;
 
-            if (pMonitor->inHDR() != wantHDR) {
-                if (*PAUTOHDR) {
-                    // modify or restore monitor image description for auto-hdr
-                    // FIXME ok for now, will need some other logic if monitor image description can be modified some other way
-                    const auto targetCM      = wantHDR ? (*PAUTOHDR == 2 ? NCMType::CM_HDR_EDID : NCMType::CM_HDR) : pMonitor->m_cmType;
-                    const auto targetSDREOTF = pMonitor->m_sdrEotf;
-                    Log::logger->log(Log::INFO, "[CM] Auto HDR: changing monitor cm to {}", sc<uint8_t>(targetCM));
-                    pMonitor->applyCMType(targetCM, targetSDREOTF);
-                    pMonitor->m_previousFSWindow.reset(); // trigger CTM update
-                }
+            const bool ENTERING_OR_LEAVING = pMonitor->inHDR() != wantHDR;
+
+            if (ENTERING_OR_LEAVING && *PAUTOHDR) {
+                // modify or restore monitor image description for auto-hdr
+                // FIXME ok for now, will need some other logic if monitor image description can be modified some other way
+                const auto targetCM      = wantHDR ? (*PAUTOHDR == 2 ? NCMType::CM_HDR_EDID : NCMType::CM_HDR) : pMonitor->m_cmType;
+                const auto targetSDREOTF = pMonitor->m_sdrEotf;
+                Log::logger->log(Log::INFO, "[CM] Auto HDR: changing monitor cm to {}", sc<uint8_t>(targetCM));
+                pMonitor->applyCMType(targetCM, targetSDREOTF);
+                pMonitor->m_previousFSWindow.reset(); // trigger CTM update
+            }
+
+            // Re-send whenever the content differs, not only when entering or leaving HDR. A
+            // monitor rule reload can change max_luminance, the mastering primaries or maxCLL
+            // while the monitor stays in HDR; gating on the transition alone left the display
+            // running with whatever metadata it was handed when HDR was first turned on, so
+            // those options silently did nothing until the next HDR on/off cycle.
+            const auto WANTED = wantHDR ? createHDRMetadata(pMonitor->m_imageDescription->value(), pMonitor) : NO_HDR_METADATA;
+            if (ENTERING_OR_LEAVING || std::memcmp(&WANTED, &pMonitor->m_output->state->state().hdrMetadata, sizeof(WANTED)) != 0) {
                 Log::logger->log(Log::INFO, wantHDR ? "[CM] Updating HDR metadata from monitor" : "[CM] Restoring SDR mode");
-                pMonitor->m_output->state->setHDRMetadata(wantHDR ? createHDRMetadata(pMonitor->m_imageDescription->value(), pMonitor) : NO_HDR_METADATA);
+                pMonitor->m_output->state->setHDRMetadata(WANTED);
             }
             pMonitor->m_needsHDRupdate = true;
         }
