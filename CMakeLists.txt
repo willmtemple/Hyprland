@@ -720,6 +720,11 @@ if(BUILD_TESTING OR WITH_TESTS)
     PUBLIC "./include"
     PRIVATE "./src" "./src/include" "./protocols" "${CMAKE_BINARY_DIR}")
 
+  # The shader conformance tests load GLSL from the source tree so they exercise the files
+  # being edited rather than whatever was baked into Shaders.hpp at configure time.
+  target_compile_definitions(hyprland_gtests
+                             PRIVATE "HYPRLAND_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\"")
+
   target_link_libraries(hyprland_gtests hyprland_lib GTest::gtest_main)
 
   gtest_discover_tests(hyprland_gtests)

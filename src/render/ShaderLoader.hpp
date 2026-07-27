@@ -49,16 +49,28 @@ namespace Render {
         SH_FRAG_LAST,
     };
 
+    // The GLSL sources every shader may #include, and the fragment shader for each
+    // ePreparedFragmentShader. Declared here rather than in the renderer because FRAG_SHADERS is
+    // indexed by the enum above and must stay in step with it, and because the conformance tests
+    // build the same shaders outside the renderer.
+    extern const std::vector<std::string>              SHADER_INCLUDES;
+    extern const std::array<std::string, SH_FRAG_LAST> FRAG_SHADERS;
+
     class CShaderLoader {
       public:
         CShaderLoader(const std::vector<std::string> includes, const std::array<std::string, SH_FRAG_LAST>& frags, const std::string shaderPath = "");
         ~CShaderLoader();
 
-        void                                      include(const std::string& filename);
-        std::string                               process(const std::string& filename);
-        std::string                               process(const std::string& filename, const std::map<std::string, std::string>& defines);
+        void        include(const std::string& filename);
+        std::string process(const std::string& filename);
+        std::string process(const std::string& filename, const std::map<std::string, std::string>& defines);
 
-        std::string                               getVariantSource(ePreparedFragmentShader frag, ShaderFeatureFlags features);
+        std::string getVariantSource(ePreparedFragmentShader frag, ShaderFeatureFlags features);
+
+        // The #define block a feature set expands to. Public so that callers building shader
+        // sources outside the renderer's variant cache (the conformance tests) get the same
+        // block the renderer would, rather than duplicating the flag table.
+        static std::string                        getDefines(ShaderFeatureFlags features);
 
         const std::map<std::string, std::string>& includes();
 
@@ -66,7 +78,6 @@ namespace Render {
 
       private:
         std::string loadShader(const std::string& filename);
-        std::string getDefines(ShaderFeatureFlags features);
         std::string processSource(const std::string& source, glslang_stage_t stage = GLSLANG_STAGE_FRAGMENT);
 
         //
