@@ -2732,8 +2732,11 @@ bool CMonitor::needsUnmodifiedCopy() {
     if (*PKEEP == 1)
         return true;
 
-    const bool HAS_MODS = m_sdrMinLuminance != SDR_MIN_LUMINANCE || m_sdrMaxLuminance != SDR_MAX_LUMINANCE || (m_sdrBrightness > 0 && m_sdrBrightness != 1.0) ||
-        (m_sdrSaturation > 0 && m_sdrSaturation != 1.0);
+    // Negative means auto, which is not a modification: it resolves to whatever the target
+    // already is. Comparing against the old 0.2/80 constants made this unconditionally true
+    // once the defaults became sentinels, so every monitor looked like it had SDR overrides.
+    const bool HAS_MODS = (m_sdrMinLuminance >= 0 && m_sdrMinLuminance != SDR_MIN_LUMINANCE) || (m_sdrMaxLuminance >= 0 && m_sdrMaxLuminance != SDR_MAX_LUMINANCE) ||
+        (m_sdrBrightness > 0 && m_sdrBrightness != 1.0) || (m_sdrSaturation > 0 && m_sdrSaturation != 1.0);
 
     if (!HAS_MODS)
         return false;
