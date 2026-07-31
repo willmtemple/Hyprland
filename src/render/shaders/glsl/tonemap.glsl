@@ -187,16 +187,33 @@ float gamutChannelReach(float value, float grey) {
 // `brightness` is the luminance row of the destination's RGB->XYZ matrix; mat3 is column-major
 // in GLSL, so callers pass vec3(m[0][1], m[1][1], m[2][1]) and not m[1].
 vec3 gamutCompress(vec3 color, vec3 brightness, float knee) {
-    float grey = clamp(dot(color, brightness), 0.0, 1.0);
+    float grey = dot(color, brightness);
+
+    // Being outside [0, 1] here is a *range* problem, not a gamut one: the colour is darker
+    // than the destination's black or brighter than its white. There is no achromatic anchor
+    // inside the cube to compress toward, so compression is undefined and clamping is the only
+    // answer. Clamping `grey` instead and pressing on - which this did at first - drives the
+    // reach below to exactly zero, and 1.0/0.0 is Inf, and Inf/(Inf + headroom) is NaN. Every
+    // pixel below the encoding's black floor came out NaN or black.
+    if (!(grey > 0.0 && grey < 1.0))
+        return clamp(color, 0.0, 1.0);
 
     float reach = min(gamutChannelReach(color.r, grey), min(gamutChannelReach(color.g, grey), gamutChannelReach(color.b, grey)));
     if (reach >= 1.0e9)
         return vec3(grey); // achromatic, nothing to compress
 
+    // The achromatic anchor already sits on the cube face this colour is leaving, so there is
+    // no room to compress into. Rare, but it is the same division by zero as above.
+    if (reach <= 1e-6)
+        return clamp(color, 0.0, 1.0);
+
     // reach >= 1 means the colour is already inside, so the ratio is <= 1 and the roll-off
     // leaves everything below the knee untouched.
     float ratio = 1.0 / reach;
-    return vec3(grey) + (color - vec3(grey)) * (gamutRolloff(ratio, knee) * reach);
+
+    // The outer clamp is belt and braces. Nothing above should escape the cube, but this runs
+    // on every pixel of every captured frame and a NaN here is not a subtle artefact.
+    return clamp(vec3(grey) + (color - vec3(grey)) * (gamutRolloff(ratio, knee) * reach), 0.0, 1.0);
 }
 
 // The same, for a colour in absolute nits bounded by `range`: normalise into the unit cube the

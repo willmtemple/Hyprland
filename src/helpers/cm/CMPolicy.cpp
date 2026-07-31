@@ -149,11 +149,29 @@ SCMSettings NColorManagement::computeCMSettings(const SCMPolicyInputs& inputs) {
     // channels shows up as a visibly washed-out primary. 0.95 leaves the inner 95% of the
     // distance to the boundary untouched and still separates BT.709, P3 and BT.2020 red into
     // clearly distinct pixels.
+    // DISABLED 2026-07-31, after measuring it on hardware. Compressing chroma toward the
+    // achromatic axis at constant luminance darkens saturated colours badly, because a saturated
+    // primary's luminance is inherently low - red's is 0.21 - so pulling its chroma in drags it
+    // toward a dark grey. Measured through the real shader, BT.2020 red at equal luminance came
+    // out at R = 0.46 with blue leaked to 0.19, against 1.0 for clipping. It preserves luminance
+    // and destroys apparent brightness, which is backwards for exactly the content it exists to
+    // help.
+    //
+    // Clipping is still wrong for the reasons in F-33; this particular replacement was worse. A
+    // correct one has to work in a space where lightness is not luminance, which is what every
+    // real implementation does and what the ICtCp machinery in tonemap.glsl was already for.
+    // The plumbing and the disabled tests are kept for that.
     static constexpr float GAMUT_COMPRESS_KNEE = 0.95F;
+    (void)GAMUT_COMPRESS_KNEE;
 
+    // Kept for the replacement: the columns of convertMatrix are the source primaries expressed
+    // in the destination's, so a negative element says exactly "this source primary is outside
+    // the destination gamut". Any correct gamut mapping still wants this gate, so that ordinary
+    // in-gamut content is provably untouched.
     const auto& CONVERT      = matrix.mat();
     const bool  SRC_FITS_DST = std::ranges::all_of(
         CONVERT, [](const auto& row) { return std::ranges::all_of(row, [](const double V) { return V >= -1e-6; }); });
+    (void)SRC_FITS_DST;
 
     return SCMSettings{
         .sourceTF        = resolveSourceTF(inputs),
@@ -175,7 +193,7 @@ SCMSettings NColorManagement::computeCMSettings(const SCMPolicyInputs& inputs) {
         // curve: the source's range compressed into the fixed range the copy is encoded in.
         .mirrorSrcPeak           = MAX_LUMINANCE,
         .mirrorEetfParams        = {pqFromNits(SRC.getTFMinLuminance(-1)), pqFromNits(MAX_LUMINANCE), pqFromNits(SDR_MIN_LUMINANCE), pqFromNits(SDR_MAX_LUMINANCE)},
-        .mirrorGamutKnee         = SRC_FITS_DST ? 1.F : GAMUT_COMPRESS_KNEE,
+        .mirrorGamutKnee         = 1.F, // disabled, see above
         .needsSDRmod             = NEEDS_MOD,
         .sdrSaturation           = NEEDS_SDR_MOD && inputs.sdrSaturation > 0 ? inputs.sdrSaturation : 1.0F,
         .sdrBrightnessMultiplier = NEEDS_SDR_MOD && inputs.sdrBrightness > 0 ? inputs.sdrBrightness : 1.0F,
