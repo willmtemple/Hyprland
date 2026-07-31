@@ -146,9 +146,9 @@ vec4 tonemap(vec4 color, mat3 dstXYZ, float maxLuminance, float dstMaxLuminance,
 // what F-33 was.
 // ---------------------------------------------------------------------------
 
-// A bounded, strictly increasing roll-off. Identity below the knee, so anything already
-// inside is left exactly where it was; above it the curve approaches 1.0 without ever
-// reaching it.
+// A bounded, strictly increasing roll-off, applied per component. Identity at or below the
+// knee, so anything already inside is left exactly where it was; above it the curve approaches
+// 1.0 without ever reaching it.
 //
 // That last property is the whole point. Clipping maps every value past the ceiling onto the
 // ceiling, so Display P3 red and BT.2020 red - two genuinely different colours - become the
@@ -158,62 +158,63 @@ vec4 tonemap(vec4 color, mat3 dstXYZ, float maxLuminance, float dstMaxLuminance,
 // The tail is Reinhard rather than a tanh. Both are bounded and monotone, but tanh saturates
 // exponentially and is numerically 1.0 by about three units past the knee, which throws away
 // the top of a wide range; Reinhard decays as 1/x and keeps separating values.
-float gamutRolloff(float v, float knee) {
-    if (v <= knee)
-        return v;
-    float headroom = 1.0 - knee;
-    float excess   = v - knee;
-    return knee + headroom * (excess / (excess + headroom));
+//
+// `headroom` is floored rather than being exactly 1.0 - knee. At knee = 1.0 the excess is zero
+// and the quotient would be 0.0/0.0, which is NaN, not the 0.0 the algebra says.
+vec3 gamutRolloff(vec3 v, float knee) {
+    float headroom = max(1.0 - knee, 1e-6);
+    vec3  excess   = max(v - vec3(knee), vec3(0.0));
+    return min(v, vec3(knee)) + headroom * (excess / (excess + headroom));
 }
 
-// The largest factor this component's distance from grey can be scaled by while staying
-// inside [0, 1]. A component sitting on the achromatic axis constrains nothing.
-float gamutChannelReach(float value, float grey) {
-    float delta = value - grey;
-    if (delta > 1e-6)
-        return (1.0 - grey) / delta;
-    if (delta < -1e-6)
-        return grey / -delta;
-    return 1.0e9;
-}
-
-// Brings a colour inside the unit cube without clipping it, holding hue.
+// Brings a colour inside the unit cube without clipping it, anchored on its peak channel.
 //
-// Distance from the achromatic axis is measured as a fraction of the distance that would just
-// reach the gamut boundary, and that fraction is what gets rolled off. So a colour at 1.3x the
-// boundary and one at 1.9x stay different afterwards, where projecting both onto the boundary
-// - however hue-preserving the projection - would merge them.
+//   peak = max(r, g, b);  d = (peak - c) / peak;  out = peak - peak * rolloff(d, knee)
 //
-// `brightness` is the luminance row of the destination's RGB->XYZ matrix; mat3 is column-major
-// in GLSL, so callers pass vec3(m[0][1], m[1][1], m[2][1]) and not m[1].
-vec3 gamutCompress(vec3 color, vec3 brightness, float knee) {
-    float grey = dot(color, brightness);
+// Each channel is described by how far *below* the peak it sits, as a fraction of the peak, and
+// that distance is what gets rolled off. Three properties follow directly, and they are the
+// reasons this shape was chosen:
+//
+//   d == 0 for the peak channel, so `out` there is exactly `peak`: the peak is never reduced.
+//     The capture can therefore never come out darker than the clip it replaces, in any
+//     channel - rolloff(d) <= d gives out >= c componentwise. This is the property the previous
+//     version lacked, and lacking it is why it was disabled. Compressing chroma toward the
+//     achromatic point of equal *luminance* darkens saturated colours badly, because a
+//     saturated primary's luminance is inherently low: measured through this shader, BT.2020
+//     red at equal luminance came out at R = 0.46 against 1.0 for clipping. Luminance is not
+//     lightness. Anchoring on the peak channel is a cheap stand-in for anchoring on the gamut
+//     cusp, which for an RGB cube is exactly the corner where one channel is maximal, and is
+//     what a proper perceptual mapper spends a 3D LUT finding.
+//
+//   d > 1 exactly when the channel is negative, which is exactly when the colour is outside the
+//     destination primaries - the work buffer is extended range, and BT.2020 red sits at
+//     (1.66, -0.125, -0.018) in a BT.709 basis. So the roll-off engages on out-of-gamut colours
+//     and, for knee close to 1, on almost nothing else.
+//
+//   d <= knee leaves the channel bit-identical, so only channels at or below (1 - knee) * peak
+//     move at all, and knee = 1.0 reproduces clipping exactly.
+//
+// The cost, stated plainly: it is not hue-preserving, and an in-gamut colour sitting near the
+// destination boundary inside a wide-gamut surface picks up a little of the other two channels.
+// That trade is intrinsic - two colours outside the G = 0 plane can only be told apart in the
+// capture by how much G they are given, which forces the boundary colour above them - and the
+// knee is where it is set. See F-33.
+vec3 gamutCompress(vec3 color, float knee) {
+    float peak = max(color.r, max(color.g, color.b));
 
-    // Being outside [0, 1] here is a *range* problem, not a gamut one: the colour is darker
-    // than the destination's black or brighter than its white. There is no achromatic anchor
-    // inside the cube to compress toward, so compression is undefined and clamping is the only
-    // answer. Clamping `grey` instead and pressing on - which this did at first - drives the
-    // reach below to exactly zero, and 1.0/0.0 is Inf, and Inf/(Inf + headroom) is NaN. Every
-    // pixel below the encoding's black floor came out NaN or black.
-    if (!(grey > 0.0 && grey < 1.0))
-        return clamp(color, 0.0, 1.0);
+    // Written as a negated comparison so a NaN arriving from upstream leaves here as black
+    // rather than propagating. At or below the destination's black there is no colour left to
+    // preserve and no peak to anchor on; clipping is the only answer and agrees with what the
+    // unsigned capture buffer would do anyway.
+    if (!(peak > 1e-6))
+        return vec3(0.0);
 
-    float reach = min(gamutChannelReach(color.r, grey), min(gamutChannelReach(color.g, grey), gamutChannelReach(color.b, grey)));
-    if (reach >= 1.0e9)
-        return vec3(grey); // achromatic, nothing to compress
+    vec3 distanceBelowPeak = (vec3(peak) - color) / peak;
 
-    // The achromatic anchor already sits on the cube face this colour is leaving, so there is
-    // no room to compress into. Rare, but it is the same division by zero as above.
-    if (reach <= 1e-6)
-        return clamp(color, 0.0, 1.0);
-
-    // reach >= 1 means the colour is already inside, so the ratio is <= 1 and the roll-off
-    // leaves everything below the knee untouched.
-    float ratio = 1.0 / reach;
-
-    // The outer clamp is belt and braces. Nothing above should escape the cube, but this runs
-    // on every pixel of every captured frame and a NaN here is not a subtle artefact.
-    return clamp(vec3(grey) + (color - vec3(grey)) * (gamutRolloff(ratio, knee) * reach), 0.0, 1.0);
+    // The clamp bounds the result to the cube: a peak above 1.0 is a *range* problem rather
+    // than a gamut one - the colour is brighter than the destination's white - and there is
+    // nothing for a gamut mapping to do about it.
+    return clamp(vec3(peak) - peak * gamutRolloff(distanceBelowPeak, knee), 0.0, 1.0);
 }
 
 // The same, for a colour in absolute nits bounded by `range`: normalise into the unit cube the
@@ -221,8 +222,10 @@ vec3 gamutCompress(vec3 color, vec3 brightness, float knee) {
 //
 // A knee of 1.0 means "do nothing", which is what the caller passes when the source primaries
 // already fit inside the destination's. With nothing able to fall outside, compressing would
-// only desaturate an ordinary screenshot for no benefit.
-vec3 gamutCompressNit(vec3 color, vec3 brightness, vec2 range, float knee) {
+// only desaturate an ordinary screenshot for no benefit. The early return is not merely an
+// optimisation: it is what makes that gate provably free, since it skips the operator entirely
+// rather than relying on it being an identity.
+vec3 gamutCompressNit(vec3 color, vec2 range, float knee) {
     if (knee >= 1.0)
         return color;
 
@@ -230,5 +233,5 @@ vec3 gamutCompressNit(vec3 color, vec3 brightness, vec2 range, float knee) {
     if (scale <= 0.0)
         return color;
 
-    return gamutCompress((color - range[0]) / scale, brightness, knee) * scale + range[0];
+    return gamutCompress((color - range[0]) / scale, knee) * scale + range[0];
 }

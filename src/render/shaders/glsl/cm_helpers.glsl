@@ -291,9 +291,13 @@ vec4
     // would land every one of them on the hull, making Display P3 red and BT.2020 red the same
     // pixel: not dimmed, but indistinguishable. Compress instead. See F-33.
     //
+    // Anchored on the peak channel, not on the achromatic axis: see gamutCompress(). The
+    // destination's luminance weights are deliberately not passed in - compressing toward equal
+    // luminance is what made the first attempt darker than the clip it replaced.
+    //
     // Unpremultiplied, like the tone mapping above and for the same reason: compressing a
     // translucent surface as though it were dimmer puts it on a different part of the curve.
-    mirrorColor.rgb = gamutCompressNit(mirrorColor.rgb, vec3(dstxyz[0][1], dstxyz[1][1], dstxyz[2][1]), mirrorRange, mirrorGamutKnee);
+    mirrorColor.rgb = gamutCompressNit(mirrorColor.rgb, mirrorRange, mirrorGamutKnee);
 
     mirrorColor.a = finalAlpha;
     mirrorColor.rgb *= mirrorColor.a;

@@ -1,7 +1,10 @@
 #include "GLFixture.hpp"
 
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
+#include <helpers/cm/CMPolicy.hpp>
 #include <helpers/cm/ColorManagement.hpp>
 
 using namespace Render;
@@ -76,9 +79,112 @@ namespace {
         return s;
     }
 
+    // Gamma 2.2, the SDR EOTF this machine's outputs resolve to (render:cm_sdr_eotf). Written
+    // out here rather than reused from the shader so both being wrong the same way cannot pass.
+    double gamma22ToLinear(double code) {
+        return std::pow(std::max(code, 0.0), 2.2);
+    }
+
+    double gamma22FromLinear(double linear) {
+        return std::pow(std::max(linear, 0.0), 1.0 / 2.2);
+    }
+
+    // An SDR output's [0,1] code range spans SDR black to SDR white, so a code value stands for a
+    // real luminance in cd/m2 and the shader's toNit()/fromLinearNit() are exactly this affine
+    // map. The floor is not zero, which is why the two domains converge at the bottom of the
+    // range - see the note in clientCTMIsAppliedInLinearLightOnSDR.
+    double sdrCodeFromNits(double nits) {
+        return gamma22FromLinear((nits - SDR_MIN_LUMINANCE) / (SDR_MAX_LUMINANCE - SDR_MIN_LUMINANCE));
+    }
+
+    double sdrNitsFromCode(double code) {
+        return gamma22ToLinear(code) * (SDR_MAX_LUMINANCE - SDR_MIN_LUMINANCE) + SDR_MIN_LUMINANCE;
+    }
+
+    // The sRGB OETF, written out here rather than reused from the shader for the same reason as
+    // gamma22FromLinear above.
+    double srgbFromLinear(double linear) {
+        const double L = std::max(linear, 0.0);
+        return L <= 0.0031308 ? L * 12.92 : 1.055 * std::pow(L, 1.0 / 2.4) - 0.055;
+    }
+
+    // Row-major, matching passCMUniforms() and SShaderInvocation::clientCTM.
+    std::array<double, 3> applyRowMajor(const std::array<float, 9>& m, const std::array<double, 3>& v) {
+        return {
+            m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+            m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+            m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
+        };
+    }
+
     // The work buffer stores nits/80 (getTFMaxLuminance() returns SDR_MAX_LUMINANCE for
     // EXT_LINEAR regardless of the luminances struct), so results come back in those units.
     constexpr float WORK_BUFFER_SCALE = 80.F;
+
+    // Image descriptions for the capture-gamut policy queries below. Spelled out here rather
+    // than shared with tests/helpers/cm/CMPolicy.cpp so that this file keeps saying what it
+    // means on its own.
+    PImageDescription bt2020PQSurface() {
+        return CImageDescription::from({
+            .transferFunction = CM_TRANSFER_FUNCTION_ST2084_PQ,
+            .primariesNameSet = true,
+            .primariesNamed   = CM_PRIMARIES_BT2020,
+            .primaries        = getPrimaries(CM_PRIMARIES_BT2020),
+            .luminances       = {.min = 0.005F, .max = 1000, .reference = 203},
+        });
+    }
+
+    PImageDescription bt709Surface(eTransferFunction tf = CM_TRANSFER_FUNCTION_SRGB) {
+        return CImageDescription::from({
+            .transferFunction = tf,
+            .primariesNameSet = true,
+            .primariesNamed   = CM_PRIMARIES_SRGB,
+            .primaries        = NColorPrimaries::BT709,
+            .luminances       = {.min = 0.2F, .max = 80, .reference = 80},
+        });
+    }
+
+    PImageDescription bt709WorkBuffer() {
+        return CImageDescription::from({
+            .transferFunction = CM_TRANSFER_FUNCTION_EXT_LINEAR,
+            .primariesNameSet = true,
+            .primariesNamed   = CM_PRIMARIES_SRGB,
+            .primaries        = NColorPrimaries::BT709,
+            .luminances       = {.min = 0.005F, .max = 1000, .reference = 203},
+        });
+    }
+
+    SCMPolicyInputs captureInputs(PImageDescription src, PImageDescription dst) {
+        return SCMPolicyInputs{
+            .src          = src,
+            .dst          = dst,
+            .srcIsSurface = true,
+            .modifySDR    = true,
+            .monitorTF    = CM_TRANSFER_FUNCTION_ST2084_PQ,
+        };
+    }
+
+    // The knee the compositor actually uploads for a wide-gamut source, taken from the policy
+    // rather than written down again. GAMUT_COMPRESS_KNEE is function-local in CMPolicy.cpp and
+    // deliberately not exported, so this is the only honest way to reach it - and it means a
+    // change to the constant moves the tests with it instead of leaving them asserting a value
+    // that is no longer shipped (SURPRISES.md A8).
+    float captureGamutKnee() {
+        return computeCMSettings(captureInputs(bt2020PQSurface(), bt709WorkBuffer())).mirrorGamutKnee;
+    }
+
+    // What the unsigned capture buffer does to the shader's output. The test fixture's mirror
+    // attachment is RGBA32F so that out-of-gamut negatives are observable at all; the real
+    // buffer is not, and clipping is precisely the behaviour under discussion, so any comparison
+    // against "what clipping would have given" has to apply it explicitly.
+    std::vector<SPixel> clampedMirror(const std::vector<SPixel>& mirror) {
+        std::vector<SPixel> out;
+        out.reserve(mirror.size());
+        for (const auto& P : mirror) {
+            out.push_back({.r = std::clamp(P.r, 0.F, 1.F), .g = std::clamp(P.g, 0.F, 1.F), .b = std::clamp(P.b, 0.F, 1.F), .a = P.a});
+        }
+        return out;
+    }
 
     // Distance from the display white point in the CIE 1976 u'v' plane. A perceptually roughly
     // uniform saturation measure, unlike an RGB channel spread, which is why it can resolve the
@@ -541,21 +647,21 @@ TEST_F(ShaderConformance, mirrorTonemapsHDRRatherThanClipping) {
     }
 }
 
-// DISABLED. These describe a gamut compression that was implemented, shipped, and then measured
-// on hardware to be worse than the clipping it replaced - see the note in CMPolicy.cpp. They are
-// kept, with corrected inputs, because they state the property a *correct* fix must have and
-// they are the harness a replacement will be judged by. Re-enable when one exists.
-//
 // F-33. The capture copy is written into an unsigned buffer, so out-of-gamut colours - which
 // reach the mirror as *negative* components, because the work buffer is extended range - cannot
 // be stored. Clipping them lands every one on the gamut hull, so two genuinely different colours
 // become the same pixel: Display P3 red and BT.2020 red both captured as (255, 0, 0) on hardware.
 //
 // The distinction has to survive, not merely the brightness.
-TEST_F(ShaderConformance, DISABLED_mirrorSeparatesOutOfGamutPrimaries) {
-    auto settings = hdrSurfaceToWorkBuffer(1000.F, 400.F);
-    // As computeCMSettings() sets it when the source gamut is wider than the destination's.
-    settings.mirrorGamutKnee = 0.95F;
+//
+// These two were disabled on 2026-07-31 when the first replacement was measured to be worse than
+// the clip. They are re-enabled against the peak-anchored operator, unchanged in what they
+// assert except where noted at each site. The knee is not hardcoded here; it comes from
+// computeCMSettings(), so the test cannot drift from what the compositor actually uploads.
+TEST_F(ShaderConformance, mirrorSeparatesOutOfGamutPrimaries) {
+    auto settings            = hdrSurfaceToWorkBuffer(1000.F, 400.F);
+    settings.mirrorGamutKnee = captureGamutKnee();
+    ASSERT_LT(settings.mirrorGamutKnee, 1.F) << "the policy disabled compression for a BT.2020 source, so this test cannot mean anything";
 
     // Three reds at *identical luminance*, so the only thing separating them is chromaticity.
     //
@@ -565,16 +671,25 @@ TEST_F(ShaderConformance, DISABLED_mirrorSeparatesOutOfGamutPrimaries) {
     // dim colours, watched them come out different, and passed, having tested nothing.
     //
     // Vectors are the red primary of each space re-expressed in BT.2020 and divided by its
-    // luminance there (BT.2020 coefficients 0.2627, 0.6780, 0.0593), so multiplying by a target
-    // luminance gives equal-luminance triples:
-    //   BT.709  red -> (2.9505, 0.3250, 0.0771)
-    //   P3      red -> (3.4329, 0.1386, 0.0714)
-    //   BT.2020 red -> (3.8066, 0.0000, 0.0000)
+    // luminance there, so multiplying by a target luminance gives equal-luminance triples.
+    //
+    // The middle row is *not* Display P3 red, and cannot be. Display P3 red re-expressed in
+    // BT.2020 is (3.292213, 0.199777, -0.005286) per unit luminance: it is marginally outside
+    // BT.2020, so no PQ code triple in a BT.2020 source can carry it. The row here is that
+    // colour with the negative blue truncated and the luminance restored, which sits at
+    // xy (0.67881, 0.31940) against Display P3 red's (0.680, 0.320) - close enough to stand for
+    // it, and honestly a surrogate rather than the thing itself.
+    //
+    // The row this replaced, (3.4329, 0.1386, 0.0714), was at xy (0.6727, 0.3032) and was not on
+    // the line between the two primaries at all. It mattered: its blue component survives
+    // clipping at code 8, so the pair was already separated by the bug this test exists to
+    // catch, and the test would have passed for the wrong reason. The assertion below that
+    // clipping *fails* these inputs is there so that can never silently happen again.
     constexpr double                         TARGET_NITS    = 50.0;
     const std::vector<std::array<double, 3>> UNIT_LUMINANCE = {
-        {2.9505, 0.3250, 0.0771},
-        {3.4329, 0.1386, 0.0714},
-        {3.8066, 0.0000, 0.0000},
+        {2.950559, 0.324951, 0.077086}, // BT.709 red
+        {3.291181, 0.199714, 0.000000}, // Display P3 red, blue truncated into BT.2020
+        {3.806624, 0.000000, 0.000000}, // BT.2020 red
     };
 
     std::vector<SPixel> INPUTS;
@@ -605,16 +720,30 @@ TEST_F(ShaderConformance, DISABLED_mirrorSeparatesOutOfGamutPrimaries) {
         EXPECT_GT(DELTA, ONE_CODE) << "primaries " << i - 1 << " and " << i << " are indistinguishable in the capture: (" << MIRROR[i - 1].r << ", " << MIRROR[i - 1].g << ", "
                                    << MIRROR[i - 1].b << ") vs (" << MIRROR[i].r << ", " << MIRROR[i].g << ", " << MIRROR[i].b << ")";
     }
+
+    // And the inputs really do exercise the bug. Run the same colours with compression off,
+    // clamp as the unsigned capture buffer would, and require at least one pair to collapse: if
+    // clipping already separated all three, the assertions above would be satisfied by the
+    // defect and would prove nothing (SURPRISES.md B1, B5).
+    settings.mirrorGamutKnee = 1.F;
+    run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_MIRROR, settings, INPUTS);
+    const auto CLIPPED = clampedMirror(lastMirror());
+
+    bool       collapsed = false;
+    for (size_t i = 1; i < CLIPPED.size(); ++i) {
+        const float DELTA = std::abs(CLIPPED[i].g - CLIPPED[i - 1].g) + std::abs(CLIPPED[i].b - CLIPPED[i - 1].b);
+        collapsed |= DELTA <= ONE_CODE;
+    }
+    EXPECT_TRUE(collapsed) << "clipping separates every pair of these inputs, so they do not demonstrate the defect and the checks above are vacuous";
 }
 
 // The other half of F-33's fix, and the more important one for everyday use: when the source
 // gamut already fits inside the destination's, computeCMSettings() disables compression by
 // passing a knee of 1.0, and the capture must then be untouched.
 //
-// Without this gate the fix is worse than the bug. Measured on the reference implementation, a
-// knee of 0.95 applied unconditionally captures an ordinary BT.709 red as (253, 16, 16) rather
-// than (255, 0, 0) - in every screenshot, whether or not any wide-gamut content is on screen.
-TEST_F(ShaderConformance, DISABLED_mirrorLeavesInGamutContentAloneWhenCompressionIsOff) {
+// Without this gate the fix is worse than the bug: see the sRGB red figure in
+// mirrorCompressionIsNotFreeForInGamutContent below, which measures the cost the gate avoids.
+TEST_F(ShaderConformance, mirrorLeavesInGamutContentAloneWhenCompressionIsOff) {
     auto settings            = hdrSurfaceToWorkBuffer(1000.F, 400.F);
     settings.mirrorGamutKnee = 1.F;
 
@@ -629,9 +758,12 @@ TEST_F(ShaderConformance, DISABLED_mirrorLeavesInGamutContentAloneWhenCompressio
     };
 
     run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_MIRROR, settings, INPUTS);
-    const auto WITH_KNEE_OFF = lastMirror();
+    // Clamped, because the fixture's mirror attachment is RGBA32F and the real capture buffer is
+    // not. Without this, an operator that merely clamps would look like it had "an effect" in the
+    // vacuity check below - which is exactly what it does *instead* of compressing.
+    const auto WITH_KNEE_OFF = clampedMirror(lastMirror());
 
-    settings.mirrorGamutKnee = 0.95F;
+    settings.mirrorGamutKnee = captureGamutKnee();
     run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_MIRROR, settings, INPUTS);
     const auto WITH_KNEE_ON = lastMirror();
 
@@ -641,8 +773,14 @@ TEST_F(ShaderConformance, DISABLED_mirrorLeavesInGamutContentAloneWhenCompressio
     // The saturated primaries must differ between the two, or the knee is not doing anything and
     // the test above proves nothing. Neutral white sits on the achromatic axis and is untouched
     // either way, so it is excluded.
+    //
+    // Summed over all three channels rather than measured on green alone, which is what this
+    // asked for when the operator was luminance-anchored. The peak-anchored operator does not
+    // move the peak channel *at all* - that is the property mirrorGamutCompressionNeverDarkens
+    // exists to hold it to - and green is the peak channel of BT.2020 green, so a green-only
+    // difference there is exactly zero by design.
     for (size_t i = 0; i < 2; ++i) {
-        const float DELTA = std::abs(WITH_KNEE_ON[i].g - WITH_KNEE_OFF[i].g);
+        const float DELTA = std::abs(WITH_KNEE_ON[i].r - WITH_KNEE_OFF[i].r) + std::abs(WITH_KNEE_ON[i].g - WITH_KNEE_OFF[i].g) + std::abs(WITH_KNEE_ON[i].b - WITH_KNEE_OFF[i].b);
         EXPECT_GT(DELTA, 1.F / 255.F) << "the knee had no effect on primary " << i << ", so this comparison is vacuous";
     }
 
@@ -652,16 +790,293 @@ TEST_F(ShaderConformance, DISABLED_mirrorLeavesInGamutContentAloneWhenCompressio
     EXPECT_NEAR(WITH_KNEE_ON[2].b, WITH_KNEE_OFF[2].b, 1e-4F) << "neutral white was altered by gamut compression";
 }
 
+// The assertion whose absence let the bad version ship, and the single most important case here.
+//
+// The first replacement satisfied both tests above - it separated the primaries and it left
+// white alone - and was still worse than the defect, because it separated them by dragging every
+// saturated colour toward a dark grey. Compressing chroma toward the achromatic point of equal
+// *luminance* does that necessarily: a saturated primary's luminance is inherently low, red's is
+// 0.21, so the anchor it is pulled toward is dark. Measured through this shader, BT.2020 red at
+// equal luminance came out at R = 0.46 against 1.0 for clipping.
+//
+// Nothing in the suite could see it. Separation and achromatic invariance are both indifferent
+// to how bright the result is. So state it directly: gamut *mapping* may move a colour sideways,
+// but it may never make the capture darker than the clip it replaces - in any channel, for any
+// input.
+TEST_F(ShaderConformance, mirrorGamutCompressionNeverDarkensAnyChannel) {
+    auto settings = hdrSurfaceToWorkBuffer(1000.F, 400.F);
+
+    // Checked up front so that a policy which switched compression off is reported as that,
+    // rather than as a wall of per-channel failures: with the knee at 1.0 the compressed run is
+    // the raw signal, negatives and all, and every negative reads as "darker than the clip".
+    ASSERT_LT(captureGamutKnee(), 1.F) << "the policy disabled compression for a BT.2020 source, so this test cannot mean anything";
+
+    // Equal-luminance reds at several levels, the two other BT.2020 primaries, neutrals, and an
+    // off-neutral shadow ladder crossing the capture range's black floor. Everything the
+    // operator can be handed: outside the destination gamut, inside it, above its white, below
+    // its black.
+    struct SCase {
+        const char*           name;
+        std::array<double, 3> unitLuminance;
+        double                nits;
+    };
+
+    const std::vector<SCase> CASES = {
+        {"BT.709 red @50", {2.950559, 0.324951, 0.077086}, 50.0},
+        {"P3-ish red @50", {3.291181, 0.199714, 0.000000}, 50.0},
+        {"BT.2020 red @50", {3.806624, 0.000000, 0.000000}, 50.0},
+        {"BT.2020 red @400", {3.806624, 0.000000, 0.000000}, 400.0},
+        {"BT.2020 red @1000", {3.806624, 0.000000, 0.000000}, 1000.0},
+        {"BT.2020 green @50", {0.000000, 1.474926, 0.000000}, 50.0},
+        {"BT.2020 blue @50", {0.000000, 0.000000, 16.863406}, 50.0},
+        {"white @50", {1.0, 1.0, 1.0}, 50.0},
+        {"white @203", {1.0, 1.0, 1.0}, 203.0},
+        {"white @1000", {1.0, 1.0, 1.0}, 1000.0},
+        {"off-neutral @0.05", {1.0, 0.85, 1.1}, 0.05},
+        {"off-neutral @0.2", {1.0, 0.85, 1.1}, 0.2},
+        {"off-neutral @1", {1.0, 0.85, 1.1}, 1.0},
+        {"off-neutral @20", {1.0, 0.85, 1.1}, 20.0},
+        {"black", {1.0, 1.0, 1.0}, 0.0},
+    };
+
+    std::vector<SPixel> inputs;
+    for (const auto& C : CASES) {
+        inputs.push_back({.r = sc<float>(pqFromNits(C.unitLuminance[0] * C.nits)),
+                          .g = sc<float>(pqFromNits(C.unitLuminance[1] * C.nits)),
+                          .b = sc<float>(pqFromNits(C.unitLuminance[2] * C.nits)),
+                          .a = 1.F});
+    }
+
+    settings.mirrorGamutKnee = 1.F;
+    run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_MIRROR, settings, inputs);
+    const auto CLIPPED = clampedMirror(lastMirror());
+
+    settings.mirrorGamutKnee = captureGamutKnee();
+    run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_MIRROR, settings, inputs);
+    const auto COMPRESSED = lastMirror();
+
+    ASSERT_EQ(CLIPPED.size(), inputs.size());
+    ASSERT_EQ(COMPRESSED.size(), inputs.size());
+
+    // DUMP_GAMUT=1 prints the knee sweep the figures in CMPolicy.cpp are quoted from, so those
+    // figures can be re-derived rather than trusted. They were quoted once from a Python model
+    // of this shader; this is the shader.
+    if (std::getenv("DUMP_GAMUT")) {
+        for (const float K : {0.95F, 0.97F, 0.98F, 0.99F, 0.995F}) {
+            auto sweep            = settings;
+            sweep.mirrorGamutKnee = K;
+            run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_MIRROR, sweep, inputs);
+            const auto SWEPT = lastMirror();
+            std::fprintf(stderr, "knee = %.4f\n", K);
+            for (size_t i = 0; i < CASES.size(); ++i) {
+                std::fprintf(stderr, "  %-22s clip %4.0f %4.0f %4.0f   comp %4.0f %4.0f %4.0f\n", CASES[i].name, CLIPPED[i].r * 255, CLIPPED[i].g * 255, CLIPPED[i].b * 255,
+                             SWEPT[i].r * 255, SWEPT[i].g * 255, SWEPT[i].b * 255);
+            }
+        }
+    }
+
+    // A third of a code value. Tight enough that the 0.46-against-1.0 collapse is nowhere near
+    // it, loose enough not to trip on the fp32 rounding of a divide and a multiply by the same
+    // peak.
+    constexpr float TOLERANCE = 1.F / 765.F;
+
+    for (size_t i = 0; i < CASES.size(); ++i) {
+        const auto& CLIP = CLIPPED[i];
+        const auto& COMP = COMPRESSED[i];
+
+        EXPECT_FALSE(std::isnan(COMP.r) || std::isnan(COMP.g) || std::isnan(COMP.b)) << CASES[i].name << ": the compression produced NaN";
+
+        EXPECT_GE(COMP.r, CLIP.r - TOLERANCE) << CASES[i].name << ": red is darker than the clip it replaces (" << COMP.r << " against " << CLIP.r << ")";
+        EXPECT_GE(COMP.g, CLIP.g - TOLERANCE) << CASES[i].name << ": green is darker than the clip it replaces (" << COMP.g << " against " << CLIP.g << ")";
+        EXPECT_GE(COMP.b, CLIP.b - TOLERANCE) << CASES[i].name << ": blue is darker than the clip it replaces (" << COMP.b << " against " << CLIP.b << ")";
+
+        // And the same again on the peak channel alone, which is what the eye reads as the
+        // colour's brightness and is the number the disabled version got wrong. Stated
+        // separately from the per-channel check because a future operator could satisfy one
+        // without the other only by moving which channel is the peak - and that would be worth
+        // failing over too.
+        const float CLIP_PEAK = std::max(CLIP.r, std::max(CLIP.g, CLIP.b));
+        const float COMP_PEAK = std::max(COMP.r, std::max(COMP.g, COMP.b));
+        EXPECT_GE(COMP_PEAK, CLIP_PEAK - TOLERANCE) << CASES[i].name << ": the capture's peak channel was reduced, " << CLIP_PEAK << " -> " << COMP_PEAK;
+    }
+
+    // Non-vacuity: the comparison above is satisfied trivially by an operator that does nothing,
+    // so require that the operator actually moved a saturated colour. BT.2020 red at 50 nits
+    // (index 2) is the one the disabled version darkened.
+    const float MOVED = std::abs(COMPRESSED[2].g - CLIPPED[2].g) + std::abs(COMPRESSED[2].b - CLIPPED[2].b);
+    EXPECT_GT(MOVED, 1.F / 255.F) << "the compression did not move BT.2020 red at all, so this test is vacuous";
+
+    // Neutrals are on no gamut boundary at all: the operator's own anchor is their peak channel,
+    // every distance below it is zero, and the roll-off is identity there. They must come back
+    // exactly, at every level including above the capture's white and below its black.
+    for (size_t i = 7; i <= 9; ++i) {
+        EXPECT_NEAR(COMPRESSED[i].r, CLIPPED[i].r, 1e-5F) << CASES[i].name << ": a neutral was altered";
+        EXPECT_NEAR(COMPRESSED[i].g, CLIPPED[i].g, 1e-5F) << CASES[i].name << ": a neutral was altered";
+        EXPECT_NEAR(COMPRESSED[i].b, CLIPPED[i].b, 1e-5F) << CASES[i].name << ": a neutral was altered";
+    }
+}
+
+// Why computeCMSettings() gates the compression on the source gamut rather than running it
+// always, quantified. Every colour on a gamut boundary has a channel at zero, and zero is the
+// far end of the roll-off's input range, so an unconditional knee costs in-gamut content the
+// most - which is nearly all content, nearly all the time.
+//
+// This is the measurement behind the gate, kept executable so the number in CMPolicy.cpp cannot
+// go stale the way the ones in SURPRISES.md A8 did.
+TEST_F(ShaderConformance, mirrorCompressionIsNotFreeForInGamutContent) {
+    // The policy must switch the knee off for a source that fits the destination, and on for one
+    // that does not. Both directions, because a gate that is always on and a gate that is always
+    // off are both green against a single case.
+    EXPECT_FLOAT_EQ(computeCMSettings(captureInputs(bt709Surface(), bt709WorkBuffer())).mirrorGamutKnee, 1.F)
+        << "compression is enabled for a BT.709 source into a BT.709 work buffer, where nothing can fall outside the gamut";
+    EXPECT_LT(computeCMSettings(captureInputs(bt2020PQSurface(), bt709WorkBuffer())).mirrorGamutKnee, 1.F)
+        << "compression is disabled for a BT.2020 source into a BT.709 work buffer, where F-33's colours land";
+
+    // An ordinary SDR desktop: sRGB in, sRGB out, nothing out of gamut anywhere. This is the
+    // configuration the gate protects.
+    auto settings               = SShaderInvocation{};
+    settings.sourceTF           = TF_SRGB;
+    settings.targetTF           = TF_SRGB;
+    settings.srcTFRange         = {SDR_MIN_LUMINANCE, SDR_MAX_LUMINANCE};
+    settings.dstTFRange         = {SDR_MIN_LUMINANCE, SDR_MAX_LUMINANCE};
+    settings.convertMatrix      = IDENTITY_MATRIX;
+    settings.targetPrimariesXYZ = BT709_TO_XYZ;
+    settings.mirrorSrcPeak      = SDR_MAX_LUMINANCE;
+    settings.tonemapMode        = 0;
+
+    const std::vector<SPixel> INPUTS = {
+        {.r = 1.F, .g = 0.F, .b = 0.F, .a = 1.F},
+        {.r = 1.F, .g = 1.F, .b = 1.F, .a = 1.F},
+    };
+
+    settings.mirrorGamutKnee = 1.F;
+    run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_MIRROR, settings, INPUTS);
+    const auto GATED = lastMirror();
+
+    settings.mirrorGamutKnee = captureGamutKnee();
+    run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_MIRROR, settings, INPUTS);
+    const auto UNGATED = lastMirror();
+
+    ASSERT_EQ(GATED.size(), INPUTS.size());
+    ASSERT_EQ(UNGATED.size(), INPUTS.size());
+
+    // Gated, an sRGB red captures as itself.
+    EXPECT_NEAR(GATED[0].r, 1.F, 2e-4F) << "a plain sRGB red did not survive the capture unchanged";
+    EXPECT_NEAR(GATED[0].g, 0.F, 2e-4F) << "a plain sRGB red did not survive the capture unchanged";
+    EXPECT_NEAR(GATED[0].b, 0.F, 2e-4F) << "a plain sRGB red did not survive the capture unchanged";
+
+    // Ungated, it does not: the cost the gate is avoiding, in the sRGB code values CMPolicy.cpp
+    // quotes. Asserted as a range rather than an exact figure because it is a consequence of the
+    // knee, and the knee is allowed to be retuned.
+    const float LEAK = UNGATED[0].g * 255.F;
+
+    // The (255, 25, 25) in CMPolicy.cpp's justification for the gate. Printed rather than
+    // asserted exactly, for the same reason as above.
+    if (std::getenv("DUMP_GAMUT"))
+        std::fprintf(stderr, "knee %.4f  sRGB red gated %.0f %.0f %.0f  ungated %.1f %.1f %.1f\n", settings.mirrorGamutKnee, GATED[0].r * 255, GATED[0].g * 255, GATED[0].b * 255,
+                     UNGATED[0].r * 255, UNGATED[0].g * 255, UNGATED[0].b * 255);
+
+    EXPECT_GT(LEAK, 5.F) << "an unconditional knee no longer disturbs in-gamut content, so the gate's justification needs rewriting, not just its number";
+    EXPECT_LT(LEAK, 40.F) << "an unconditional knee leaks " << LEAK << " code values into a plain sRGB red, well past what the comment in CMPolicy.cpp claims";
+
+    // White is unaffected either way - it is achromatic, so there is nothing for the operator to
+    // do - which is why the leak above is specifically a *saturated*-colour cost.
+    EXPECT_NEAR(UNGATED[1].r, GATED[1].r, 1e-5F) << "white moved under an unconditional knee";
+    EXPECT_NEAR(UNGATED[1].g, GATED[1].g, 1e-5F) << "white moved under an unconditional knee";
+    EXPECT_NEAR(UNGATED[1].b, GATED[1].b, 1e-5F) << "white moved under an unconditional knee";
+}
+
+// The same defect on an SDR output, which is the path SURPRISES.md B5 was about: the HDR route's
+// EETF and limitToPeak change the numbers enough that a test which only ever runs there can pass
+// while the SDR one is broken. A wide-gamut SDR surface - a Display P3 client on an ordinary sRGB
+// desktop - takes a different branch through the mirror: SRC_IS_SDR is true, so no tone mapping
+// runs, the range is the source's own rather than the fixed SDR one, and the peak channel can
+// exceed the destination's white instead of being bounded to it.
+TEST_F(ShaderConformance, mirrorSeparatesOutOfGamutPrimariesOnAnSDROutput) {
+    // Display P3 -> BT.709, row-major. Blue is shared exactly between the two spaces (SURPRISES
+    // C4), which is why the third row's first two entries are the only cross terms in it.
+    constexpr std::array<float, 9> P3_TO_BT709 = {
+        1.224940F,  -0.224940F, 0.000000F, //
+        -0.042057F, 1.042057F,  0.000000F, //
+        -0.019638F, -0.078636F, 1.098274F, //
+    };
+
+    auto settings               = SShaderInvocation{};
+    settings.sourceTF           = TF_SRGB;
+    settings.targetTF           = TF_SRGB;
+    settings.srcTFRange         = {SDR_MIN_LUMINANCE, SDR_MAX_LUMINANCE};
+    settings.dstTFRange         = {SDR_MIN_LUMINANCE, SDR_MAX_LUMINANCE};
+    settings.convertMatrix      = P3_TO_BT709;
+    settings.targetPrimariesXYZ = BT709_TO_XYZ;
+    settings.mirrorSrcPeak      = SDR_MAX_LUMINANCE;
+    settings.tonemapMode        = 0;
+
+    // Display P3's red primary, and the *sRGB* red primary carried inside the same P3 surface.
+    // Two genuinely different colours, one outside BT.709 and one exactly on its boundary. In
+    // linear P3, sRGB red is (0.822462, 0.033194, 0.017083); encoded because the source is
+    // tagged sRGB, never by scaling a code value (SURPRISES.md B1).
+    const std::vector<SPixel> INPUTS = {
+        {.r = 1.F, .g = 0.F, .b = 0.F, .a = 1.F},
+        {.r = sc<float>(srgbFromLinear(0.822462)), .g = sc<float>(srgbFromLinear(0.033194)), .b = sc<float>(srgbFromLinear(0.017083)), .a = 1.F},
+        {.r = 1.F, .g = 1.F, .b = 1.F, .a = 1.F},
+    };
+
+    settings.mirrorGamutKnee = 1.F;
+    run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_MIRROR, settings, INPUTS);
+    const auto CLIPPED = clampedMirror(lastMirror());
+
+    // The knee the policy opens for a source wider than the destination, which is what a
+    // Display P3 surface on a BT.709 output is. The policy query uses BT.2020 rather than P3
+    // because it only has to answer "wider"; the shader is what is under test here.
+    settings.mirrorGamutKnee = captureGamutKnee();
+    ASSERT_LT(settings.mirrorGamutKnee, 1.F) << "the policy disabled compression for a wide-gamut source, so this test cannot mean anything";
+
+    run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_MIRROR, settings, INPUTS);
+    const auto COMPRESSED = lastMirror();
+
+    ASSERT_EQ(CLIPPED.size(), INPUTS.size());
+    ASSERT_EQ(COMPRESSED.size(), INPUTS.size());
+
+    constexpr float ONE_CODE = 1.F / 255.F;
+
+    // The defect: clipping makes P3 red and sRGB red the same pixel on an SDR output too.
+    const float CLIPPED_DELTA = std::abs(CLIPPED[1].g - CLIPPED[0].g) + std::abs(CLIPPED[1].b - CLIPPED[0].b);
+    EXPECT_LE(CLIPPED_DELTA, ONE_CODE) << "clipping already separates these two on SDR, so this test does not demonstrate the defect it is named for";
+
+    const float COMPRESSED_DELTA = std::abs(COMPRESSED[1].g - COMPRESSED[0].g) + std::abs(COMPRESSED[1].b - COMPRESSED[0].b);
+    EXPECT_GT(COMPRESSED_DELTA, ONE_CODE) << "Display P3 red and sRGB red are indistinguishable in an SDR capture: (" << COMPRESSED[0].r << ", " << COMPRESSED[0].g << ", "
+                                          << COMPRESSED[0].b << ") vs (" << COMPRESSED[1].r << ", " << COMPRESSED[1].g << ", " << COMPRESSED[1].b << ")";
+
+    // Nothing darkens here either. The peak channel of P3 red is 1.22 in BT.709 - above the
+    // destination's white rather than bounded to it by a tone mapper, which is the arrangement
+    // the HDR cases never present.
+    for (size_t i = 0; i < INPUTS.size(); ++i) {
+        EXPECT_GE(COMPRESSED[i].r, CLIPPED[i].r - 1.F / 765.F) << "input " << i << ": red darkened on SDR";
+        EXPECT_GE(COMPRESSED[i].g, CLIPPED[i].g - 1.F / 765.F) << "input " << i << ": green darkened on SDR";
+        EXPECT_GE(COMPRESSED[i].b, CLIPPED[i].b - 1.F / 765.F) << "input " << i << ": blue darkened on SDR";
+        EXPECT_LE(COMPRESSED[i].r, 1.001F) << "input " << i << " overflowed the capture range";
+    }
+
+    // P3 white is BT.709 white: achromatic, and unchanged.
+    EXPECT_NEAR(COMPRESSED[2].r, 1.F, 2e-4F) << "white was altered by gamut compression on SDR";
+    EXPECT_NEAR(COMPRESSED[2].g, 1.F, 2e-4F) << "white was altered by gamut compression on SDR";
+    EXPECT_NEAR(COMPRESSED[2].b, 1.F, 2e-4F) << "white was altered by gamut compression on SDR";
+}
+
 // The gamut compression's first version divided by zero on anything darker than the capture
 // range's black floor: the achromatic anchor clamped onto the cube corner, the reach to the
 // boundary went to exactly zero, and 1.0/0.0 -> Inf -> Inf/(Inf + headroom) -> NaN. Shadows
 // came back as NaN or crushed to black on real hardware.
 //
+// The peak-anchored operator divides by the peak channel instead, and guards it the same way,
+// so the same class of input is still the interesting one: the guard is the only thing between
+// a colour at or below the destination's black and a division by something near zero.
+//
 // The original tests missed it entirely because every input they used was bright. Darkness is
 // the interesting end here, so it gets its own case.
 TEST_F(ShaderConformance, mirrorHandlesShadowsWithoutCollapsingOrProducingNaN) {
     auto settings            = hdrSurfaceToWorkBuffer(1000.F, 400.F);
-    settings.mirrorGamutKnee = 0.95F;
+    settings.mirrorGamutKnee = captureGamutKnee();
 
     // Spanning the capture range's floor: below it, on it, and just above.
     const std::vector<double> NITS = {0.0, 0.05, 0.1, 0.2, 0.5, 1.0, 4.0, 20.0};

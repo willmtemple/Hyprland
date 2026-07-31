@@ -164,38 +164,43 @@ SCMSettings NColorManagement::computeCMSettings(const SCMPolicyInputs& inputs) {
     // a negative element says exactly "this source primary is outside the destination gamut".
     // If none is negative the source triangle sits inside the destination's, no colour can fall
     // outside, and clipping is already a no-op - so compressing would only desaturate the
-    // screenshot for nothing. Measured: with the knee applied unconditionally, an ordinary
-    // BT.709 red captured as (244, 45, 45) instead of (255, 0, 0), in every screenshot, whether
-    // or not any wide-gamut content was on screen.
+    // screenshot for nothing. Every colour on a gamut boundary has a channel at zero, which is
+    // the far end of the roll-off's input range, so an unconditional knee costs the common case
+    // the most: measured through the real shader at 0.98, an ordinary sRGB red on an SDR output
+    // captures as (255, 25, 25) instead of (255, 0, 0), in every screenshot, whether or not any
+    // wide-gamut content is on screen. Hence the gate below.
     //
     // The knee is high because sRGB's toe magnifies small leaks: a colour on the gamut boundary
     // has to stay very nearly on it, or a couple of percent of linear light in the other two
-    // channels shows up as a visibly washed-out primary. 0.95 leaves the inner 95% of the
-    // distance to the boundary untouched and still separates BT.709, P3 and BT.2020 red into
-    // clearly distinct pixels.
-    // DISABLED 2026-07-31, after measuring it on hardware. Compressing chroma toward the
-    // achromatic axis at constant luminance darkens saturated colours badly, because a saturated
-    // primary's luminance is inherently low - red's is 0.21 - so pulling its chroma in drags it
-    // toward a dark grey. Measured through the real shader, BT.2020 red at equal luminance came
-    // out at R = 0.46 with blue leaked to 0.19, against 1.0 for clipping. It preserves luminance
-    // and destroys apparent brightness, which is backwards for exactly the content it exists to
-    // help.
+    // channels shows up as a visibly washed-out primary.
     //
-    // Clipping is still wrong for the reasons in F-33; this particular replacement was worse. A
-    // correct one has to work in a space where lightness is not luminance, which is what every
-    // real implementation does and what the ICtCp machinery in tonemap.glsl was already for.
-    // The plumbing and the disabled tests are kept for that.
-    static constexpr float GAMUT_COMPRESS_KNEE = 0.95F;
-    (void)GAMUT_COMPRESS_KNEE;
+    // 0.98 leaves the inner 98% of each channel's distance below the peak untouched. Measured
+    // through the real shader (ShaderConformance.mirrorGamutCompressionNeverDarkensAnyChannel,
+    // which prints this table under DUMP_GAMUT=1) on three equal-luminance reds at 50 cd/m2
+    // into a 400 cd/m2 display, source peak 1000:
+    //
+    //                     clip         knee 0.98
+    //   BT.709 red     255, 26,  2    255, 31, 26
+    //   Display P3     255,  0,  0    255, 10, 15
+    //   BT.2020 red    255,  0,  0    255,  5, 16
+    //
+    // P3 and BT.2020 red are the same pixel under clipping and six code values apart under the
+    // knee, and no channel of any of them is darker than it was. 0.99 is defensible and halves
+    // the disturbance to in-gamut colours, but leaves 3 code values between P3 and BT.2020 red,
+    // which is thin against 8-bit quantisation; 0.995 leaves 1 and is indistinguishable from
+    // clipping. Below 0.98 the wash grows fast: at 0.95 the in-gamut BT.709 red in that same
+    // table comes out at (255, 47, 44).
+    //
+    // The operator this knee feeds is anchored on the peak channel, not on the achromatic point
+    // of equal luminance - see gamutCompress() in tonemap.glsl. The version disabled on
+    // 2026-07-31 was anchored on luminance and came out *darker* than the clip it replaced
+    // (BT.2020 red at R = 0.46 against 1.0), because a saturated primary's luminance is
+    // inherently low. tests/render/ShaderConformance.cpp asserts the peak channel is never
+    // reduced, which is the direct statement of that failure.
+    static constexpr float GAMUT_COMPRESS_KNEE = 0.98F;
 
-    // Kept for the replacement: the columns of convertMatrix are the source primaries expressed
-    // in the destination's, so a negative element says exactly "this source primary is outside
-    // the destination gamut". Any correct gamut mapping still wants this gate, so that ordinary
-    // in-gamut content is provably untouched.
-    const auto& CONVERT      = matrix.mat();
-    const bool  SRC_FITS_DST = std::ranges::all_of(
-        CONVERT, [](const auto& row) { return std::ranges::all_of(row, [](const double V) { return V >= -1e-6; }); });
-    (void)SRC_FITS_DST;
+    const auto&            CONVERT      = matrix.mat();
+    const bool             SRC_FITS_DST = std::ranges::all_of(CONVERT, [](const auto& row) { return std::ranges::all_of(row, [](const double V) { return V >= -1e-6; }); });
 
     return SCMSettings{
         .sourceTF        = resolveSourceTF(inputs),
@@ -217,7 +222,7 @@ SCMSettings NColorManagement::computeCMSettings(const SCMPolicyInputs& inputs) {
         // curve: the source's range compressed into the fixed range the copy is encoded in.
         .mirrorSrcPeak           = MAX_LUMINANCE,
         .mirrorEetfParams        = {pqFromNits(SRC.getTFMinLuminance(-1)), pqFromNits(MAX_LUMINANCE), pqFromNits(SDR_MIN_LUMINANCE), pqFromNits(SDR_MAX_LUMINANCE)},
-        .mirrorGamutKnee         = 1.F, // disabled, see above
+        .mirrorGamutKnee         = SRC_FITS_DST ? 1.F : GAMUT_COMPRESS_KNEE,
         .needsSDRmod             = NEEDS_MOD,
         .sdrSaturation           = NEEDS_SDR_MOD && inputs.sdrSaturation > 0 ? inputs.sdrSaturation : 1.0F,
         .sdrBrightnessMultiplier = NEEDS_SDR_MOD && inputs.sdrBrightness > 0 ? inputs.sdrBrightness : 1.0F,
