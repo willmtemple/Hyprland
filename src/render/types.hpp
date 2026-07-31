@@ -130,11 +130,11 @@ namespace Render {
         // the space the BT.2390 EETF operates in. Precomputed here because they are constant per
         // draw call and deriving them in the shader would cost eight pow() per fragment.
         std::array<float, 4> eetfParams = {0.F, 1.F, 0.F, 1.F};
-        // The same, for the screen capture copy: source black and peak, then the SDR range the
-        // copy is encoded in. Separate because the capture always targets SDR, whatever the
-        // display is doing.
-        float                mirrorSrcPeak    = 80.F;
-        std::array<float, 4> mirrorEetfParams = {0.F, 1.F, 0.F, 1.F};
+        // The capture copy's anchor: the output's reference white in cd/m2 and the fraction of
+        // the capture range it lands at (the roll-off knee). Derived from the output alone,
+        // identical for every surface - per-source curves are what made equal light capture
+        // unequally (F-34).
+        std::array<float, 2> mirrorAnchor = {80.F, 1.F};
         // Where gamut compression starts for the capture copy, as a fraction of the distance to
         // the gamut boundary. 1.0 disables it, which is the case whenever the source primaries
         // already fit inside the destination's and nothing can fall outside.

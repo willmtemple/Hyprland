@@ -25,8 +25,9 @@ uniform mat3 clientCTM; // hyprland-ctm-control-v1's matrix, applied in linear l
 #endif
 
 #if USE_MIRROR
-uniform vec4  mirrorEetfParams; // as eetfParams, but targeting the SDR range the capture uses
-uniform float mirrorSrcPeak;
+// [0] the output's reference white in cd/m2, [1] where it lands in the capture range as a
+// fraction (the roll-off knee). One pair per output, never per source: that is F-34's fix.
+uniform vec2 mirrorAnchor;
 uniform float mirrorGamutKnee; // where gamut compression starts for the capture copy; 1.0 disables it
 #endif
 

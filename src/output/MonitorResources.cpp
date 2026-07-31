@@ -138,10 +138,12 @@ SP<Render::ITexture> CMonitorResources::getMirrorTexture() {
 }
 
 NColorManagement::PImageDescription CMonitorResources::getMirrorTexImageDescription() {
-    const auto TF = m_imageDescription->value().transferFunction;
-    if (TF == CM_TRANSFER_FUNCTION_GAMMA22 || TF == CM_TRANSFER_FUNCTION_SRGB)
-        return m_imageDescription;
-
+    // Always sRGB, because that is what the mirror shader actually encodes - unconditionally,
+    // for every source, on every output. Tagging the buffer with the monitor's own description
+    // on SDR outputs (as this did) declared gamma-2.2 content that was in fact sRGB-encoded, so
+    // any consumer honouring the tag decoded slightly wrong shadows. That mismatch was the real
+    // defect behind F-28; the finding's original "crushed shadows" claim was wrong, since the
+    // encode round-trips the light correctly - it just wasn't what the label said.
     return DEFAULT_SRGB_IMAGE_DESCRIPTION;
 }
 

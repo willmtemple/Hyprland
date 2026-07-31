@@ -37,8 +37,9 @@ namespace Render::Test {
         // test that does not care about tone mapping is unaffected.
         std::array<float, 4> eetfParams{0.F, 1.F, 0.F, 1.F};
         // As above, for the capture copy, which always targets SDR.
-        float                mirrorSrcPeak = 80.F;
-        std::array<float, 4> mirrorEetfParams{0.F, 1.F, 0.F, 1.F};
+        // Output reference white in cd/m2 and its landing fraction in the capture range. One
+        // pair per output; the fixture defaults to an SDR output's identity ramp.
+        std::array<float, 2> mirrorAnchor{80.F, 1.F};
         // 1.0 disables gamut compression, which is what computeCMSettings() sets whenever the
         // source primaries already fit inside the destination's.
         float mirrorGamutKnee = 1.F;

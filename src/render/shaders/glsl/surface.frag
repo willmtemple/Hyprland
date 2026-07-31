@@ -116,7 +116,7 @@ void main() {
 #endif
 #if USE_MIRROR
                           ,
-                          mirrorSrcPeak, mirrorEetfParams, mirrorGamutKnee
+                          mirrorAnchor, mirrorGamutKnee
 #endif
 #if USE_CLIENT_CTM
                           ,

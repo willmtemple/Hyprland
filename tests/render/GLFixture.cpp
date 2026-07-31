@@ -290,8 +290,7 @@ std::vector<SPixel> CGLTestFixture::run(ePreparedFragmentShader frag, ShaderFeat
     setUniform1f(PROGRAM, "maxLuminance", settings.maxLuminance);
     setUniform1f(PROGRAM, "dstMaxLuminance", settings.dstMaxLuminance);
     setUniform4f(PROGRAM, "eetfParams", settings.eetfParams);
-    setUniform4f(PROGRAM, "mirrorEetfParams", settings.mirrorEetfParams);
-    setUniform1f(PROGRAM, "mirrorSrcPeak", settings.mirrorSrcPeak);
+    setUniform2f(PROGRAM, "mirrorAnchor", settings.mirrorAnchor);
     setUniform1f(PROGRAM, "mirrorGamutKnee", settings.mirrorGamutKnee);
     setUniform1i(PROGRAM, "tonemapMode", settings.tonemapMode);
     setUniform1f(PROGRAM, "sdrSaturation", settings.sdrSaturation);

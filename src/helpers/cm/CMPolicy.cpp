@@ -151,6 +151,18 @@ SCMSettings NColorManagement::computeCMSettings(const SCMPolicyInputs& inputs) {
     const float SDR_MIN = !NEEDS_SDR_MOD ? -1.F : (inputs.sdrMinLuminance >= 0 ? inputs.sdrMinLuminance : DST.luminances.min);
     const int   SDR_MAX = !NEEDS_SDR_MOD ? -1 : (inputs.sdrMaxLuminance >= 0 ? inputs.sdrMaxLuminance : sc<int>(DST.luminances.reference));
 
+    // The capture anchor, one pair per output (F-34). Reference white lands at code 235 of the
+    // capture's 8-bit range: (235/255)^2.2 of full scale, leaving the band above it for the
+    // output's highlights, which the shader's roll-off compresses in from reference to peak. An
+    // output with no headroom - peak at or below its reference - gets a knee of 1.0, which
+    // degenerates the curve to the identity ramp: reference at 255, captures byte-identical to
+    // what an SDR output always produced. 235 rather than 255 on HDR outputs is a deliberate
+    // default: it is roughly where broadcast practice puts reference white, and it keeps a
+    // 1000 cd/m2 highlight distinguishable from a white web page in the same screenshot.
+    const float MIRROR_REF  = DST.luminances.reference > 0 ? sc<float>(DST.luminances.reference) : 80.F;
+    const bool  HAS_HEADROOM = sc<float>(DST_MAX_LUMINANCE) > MIRROR_REF * 1.01F;
+    const float MIRROR_KNEE = HAS_HEADROOM ? std::pow(235.F / 255.F, 2.2F) : 1.F;
+
     // The shader re-tests this against the value it is handed, so the decision here has to be
     // made on the same number. Deciding on the unscaled peak and uploading the scaled one lets
     // the two disagree: when they do, SH_FEAT_TONEMAP is not compiled at all and nothing bounds
@@ -220,8 +232,7 @@ SCMSettings NColorManagement::computeCMSettings(const SCMPolicyInputs& inputs) {
                              pqFromNits(sc<float>(DST_MAX_LUMINANCE))},
         // The capture copy always targets SDR, whatever the display is doing, so it needs its own
         // curve: the source's range compressed into the fixed range the copy is encoded in.
-        .mirrorSrcPeak           = MAX_LUMINANCE,
-        .mirrorEetfParams        = {pqFromNits(SRC.getTFMinLuminance(-1)), pqFromNits(MAX_LUMINANCE), pqFromNits(SDR_MIN_LUMINANCE), pqFromNits(SDR_MAX_LUMINANCE)},
+        .mirrorAnchor            = {MIRROR_REF, MIRROR_KNEE},
         .mirrorGamutKnee         = SRC_FITS_DST ? 1.F : GAMUT_COMPRESS_KNEE,
         .needsSDRmod             = NEEDS_MOD,
         .sdrSaturation           = NEEDS_SDR_MOD && inputs.sdrSaturation > 0 ? inputs.sdrSaturation : 1.0F,

@@ -74,8 +74,9 @@ namespace {
         // As computeCMSettings() fills them: source black and peak, display black and peak, in PQ.
         s.eetfParams = {sc<float>(pqFromNits(0.005)), sc<float>(pqFromNits(srcPeakNits)), sc<float>(pqFromNits(0.005)), sc<float>(pqFromNits(dstPeakNits))};
         // The capture copy always targets the fixed SDR range, as computeCMSettings fills it.
-        s.mirrorSrcPeak    = srcPeakNits;
-        s.mirrorEetfParams = {sc<float>(pqFromNits(0.005)), sc<float>(pqFromNits(srcPeakNits)), sc<float>(pqFromNits(0.2)), sc<float>(pqFromNits(80.0))};
+        // The capture anchor is the OUTPUT's, never the source's (F-34): reference 203 landing
+        // at (235/255)^2.2 of the capture range on an output with headroom.
+        s.mirrorAnchor = {203.F, 0.835528F};
         return s;
     }
 
@@ -941,7 +942,7 @@ TEST_F(ShaderConformance, mirrorCompressionIsNotFreeForInGamutContent) {
     settings.dstTFRange         = {SDR_MIN_LUMINANCE, SDR_MAX_LUMINANCE};
     settings.convertMatrix      = IDENTITY_MATRIX;
     settings.targetPrimariesXYZ = BT709_TO_XYZ;
-    settings.mirrorSrcPeak      = SDR_MAX_LUMINANCE;
+    settings.mirrorAnchor       = {80.F, 1.F};
     settings.tonemapMode        = 0;
 
     const std::vector<SPixel> INPUTS = {
@@ -1008,7 +1009,7 @@ TEST_F(ShaderConformance, mirrorSeparatesOutOfGamutPrimariesOnAnSDROutput) {
     settings.dstTFRange         = {SDR_MIN_LUMINANCE, SDR_MAX_LUMINANCE};
     settings.convertMatrix      = P3_TO_BT709;
     settings.targetPrimariesXYZ = BT709_TO_XYZ;
-    settings.mirrorSrcPeak      = SDR_MAX_LUMINANCE;
+    settings.mirrorAnchor       = {80.F, 1.F};
     settings.tonemapMode        = 0;
 
     // Display P3's red primary, and the *sRGB* red primary carried inside the same P3 surface.
@@ -1305,4 +1306,61 @@ TEST_F(ShaderConformance, clientCTMOnAnSDROutputDoesNotCrushDarkGreys) {
             EXPECT_GT(OUT[i].b, 0.0F) << "code " << CODES[i] << ": blue crushed to black";
         }
     }
+}
+
+// F-34: the capture must be source-blind. Two surfaces emitting the same light - one an SDR
+// gamma-2.2 surface, one a PQ one - must produce the same mirror pixel, because the anchor
+// curve is the output's, not the source's. Before this, each source got a private curve and
+// the two crossed on hardware: 81 cd/m2 captured as 170 through one surface and 186 through
+// the other, while 203 captured as 255 and 212.
+TEST_F(ShaderConformance, mirrorCapturesEqualLightEquallyAcrossSources) {
+    // The output: HDR, reference 203, with headroom. Same anchor for both invocations - the
+    // policy test in CMPolicyAnchor.cpp pins that computeCMSettings() derives it from the
+    // destination alone.
+    const std::array<float, 2> ANCHOR = {203.F, 0.835528F};
+
+    // Real luminances both surfaces can emit, spanning the linear region and into the knee.
+    const std::vector<double> NITS = {5.0, 40.0, 81.0, 150.0, 203.0};
+
+    // Surface A: SDR gamma-2.2, display-anchored so its white sits at the output's reference -
+    // exactly what CMPolicy does for SDR content on an HDR output.
+    auto sdr               = SShaderInvocation{};
+    sdr.sourceTF           = TF_GAMMA22;
+    sdr.targetTF           = TF_EXT_LINEAR;
+    sdr.srcTFRange         = {0.2F, 203.F};
+    sdr.dstTFRange         = {0.F, 80.F};
+    sdr.convertMatrix      = IDENTITY_MATRIX;
+    sdr.targetPrimariesXYZ = BT709_TO_XYZ;
+    sdr.mirrorAnchor       = ANCHOR;
+
+    std::vector<SPixel> sdrIn;
+    for (const double N : NITS) {
+        const float CODE = sc<float>(std::pow((N - 0.2) / (203.0 - 0.2), 1.0 / 2.2));
+        sdrIn.push_back({.r = CODE, .g = CODE, .b = CODE, .a = 1.F});
+    }
+
+    // Surface B: PQ, absolute, same light.
+    auto pq               = sdr;
+    pq.sourceTF           = TF_PQ;
+    pq.srcTFRange         = {0.005F, 10000.F};
+
+    std::vector<SPixel> pqIn;
+    for (const double N : NITS) {
+        const float CODE = sc<float>(pqFromNits(N));
+        pqIn.push_back({.r = CODE, .g = CODE, .b = CODE, .a = 1.F});
+    }
+
+    run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_MIRROR, sdr, sdrIn);
+    const auto A = lastMirror();
+    run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_MIRROR, pq, pqIn);
+    const auto B = lastMirror();
+    ASSERT_EQ(A.size(), NITS.size());
+    ASSERT_EQ(B.size(), NITS.size());
+
+    // One 8-bit code value of tolerance: the claim is about what a capture consumer can see.
+    for (size_t i = 0; i < NITS.size(); ++i)
+        EXPECT_NEAR(A[i].g, B[i].g, 1.5F / 255.F) << NITS[i] << " cd/m2 captured differently through the two surfaces";
+
+    // And the anchor itself: the output's reference white must land at code 235.
+    EXPECT_NEAR(B.back().g * 255.F, 235.F, 1.5F) << "reference white did not land at the anchor";
 }

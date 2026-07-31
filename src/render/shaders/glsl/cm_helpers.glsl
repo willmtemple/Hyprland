@@ -234,7 +234,7 @@ vec4
 #endif
 #if USE_MIRROR
                        ,
-                       float mirrorSrcPeak, vec4 mirrorEetfParams, float mirrorGamutKnee
+                       vec2 mirrorAnchor, float mirrorGamutKnee
 #endif
 #if USE_CLIENT_CTM
                        ,
@@ -275,15 +275,27 @@ vec4
     // content on an HDR panel, not properties of the content itself.
     vec4 mirrorColor = pixColor;
 
-    // An SDR source is already inside the copy's range and round-trips through its own range
-    // untouched. An HDR source is not: encoding it straight into an SDR range flattens
-    // everything above that range to white, which is what made a colour-managed client on an
-    // HDR output capture as a white rectangle. Tone map it down instead.
-    bool SRC_IS_SDR  = srcTF == CM_TRANSFER_FUNCTION_GAMMA22 || srcTF == CM_TRANSFER_FUNCTION_SRGB;
-    vec2 mirrorRange = SRC_IS_SDR ? srcTFRange : vec2(SDR_MIN_LUMINANCE, SDR_MAX_LUMINANCE);
-
-    if (!SRC_IS_SDR)
-        mirrorColor = tonemap(mirrorColor, dstxyz, mirrorSrcPeak, SDR_MAX_LUMINANCE, SDR_MAX_LUMINANCE, SDR_MAX_LUMINANCE, mirrorEetfParams, 1);
+    // One curve for every surface, derived from the output rather than the source. The copy
+    // used to give each surface its own luminance mapping - SDR sources round-tripped their own
+    // range while HDR sources were tone mapped from their declared peak - so two surfaces
+    // emitting the same light captured as different pixels, and the two curves even crossed:
+    // measured on hardware, 81 cd/m2 captured as code 170 through an SDR surface and 186
+    // through a PQ one, while 203 captured as 255 and 212. wp-color-management-v1 requires the
+    // opposite ("an input signal level of reference_lum ... should produce the same output
+    // level"), and the display path already delivers it; the capture must too. See F-34.
+    //
+    // pixColor is display-anchored absolute nits here, identically for every source - that part
+    // was always shared. The curve is linear up to the output's reference white, which lands at
+    // mirrorAnchor[1] of the capture range, and the existing Reinhard roll-off carries
+    // everything between reference and the output's peak into the headroom above it. On an
+    // output with no headroom the knee is 1.0 and the curve is the identity ramp, so SDR-output
+    // captures are byte-identical to what they always were.
+    //
+    // Per channel, deliberately: monotone, cheap, and the same operation for every pixel of
+    // every surface. Bright saturated HDR colour trades some hue accuracy for that consistency;
+    // the gamut compression below still handles what falls outside the primaries.
+    mirrorColor.rgb = gamutRolloff(mirrorColor.rgb / mirrorAnchor[0] * mirrorAnchor[1], mirrorAnchor[1]) * SDR_MAX_LUMINANCE;
+    vec2 mirrorRange = vec2(SDR_MIN_LUMINANCE, SDR_MAX_LUMINANCE);
 
     // The copy goes into an unsigned buffer, so anything outside its range is lost. Colours
     // outside the work buffer's primaries arrive here as *negative* components - the buffer is
