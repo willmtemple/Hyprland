@@ -140,6 +140,7 @@ void CShader::getUniformLocations() {
     m_uniformLocations[SHADER_EETF_PARAMS]          = getUniform("eetfParams");
     m_uniformLocations[SHADER_MIRROR_EETF_PARAMS]   = getUniform("mirrorEetfParams");
     m_uniformLocations[SHADER_MIRROR_SRC_PEAK]      = getUniform("mirrorSrcPeak");
+    m_uniformLocations[SHADER_MIRROR_GAMUT_KNEE]   = getUniform("mirrorGamutKnee");
     m_uniformLocations[SHADER_SRC_REF_LUMINANCE]    = getUniform("srcRefLuminance");
     m_uniformLocations[SHADER_DST_MAX_LUMINANCE]    = getUniform("dstMaxLuminance");
     m_uniformLocations[SHADER_DST_REF_LUMINANCE]    = getUniform("dstRefLuminance");

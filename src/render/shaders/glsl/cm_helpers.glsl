@@ -234,7 +234,7 @@ vec4
 #endif
 #if USE_MIRROR
                        ,
-                       float mirrorSrcPeak, vec4 mirrorEetfParams
+                       float mirrorSrcPeak, vec4 mirrorEetfParams, float mirrorGamutKnee
 #endif
 #endif
     ) {
@@ -280,6 +280,16 @@ vec4
 
     if (!SRC_IS_SDR)
         mirrorColor = tonemap(mirrorColor, dstxyz, mirrorSrcPeak, SDR_MAX_LUMINANCE, SDR_MAX_LUMINANCE, SDR_MAX_LUMINANCE, mirrorEetfParams, 1);
+
+    // The copy goes into an unsigned buffer, so anything outside its range is lost. Colours
+    // outside the work buffer's primaries arrive here as *negative* components - the buffer is
+    // extended range, and BT.2020 red is (1.66, -0.125, -0.018) in a BT.709 basis. Clipping
+    // would land every one of them on the hull, making Display P3 red and BT.2020 red the same
+    // pixel: not dimmed, but indistinguishable. Compress instead. See F-33.
+    //
+    // Unpremultiplied, like the tone mapping above and for the same reason: compressing a
+    // translucent surface as though it were dimmer puts it on a different part of the curve.
+    mirrorColor.rgb = gamutCompressNit(mirrorColor.rgb, vec3(dstxyz[0][1], dstxyz[1][1], dstxyz[2][1]), mirrorRange, mirrorGamutKnee);
 
     mirrorColor.a = finalAlpha;
     mirrorColor.rgb *= mirrorColor.a;

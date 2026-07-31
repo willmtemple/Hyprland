@@ -135,3 +135,83 @@ vec4 tonemap(vec4 color, mat3 dstXYZ, float maxLuminance, float dstMaxLuminance,
 
     return limitToPeak(color, dstMaxLuminance);
 }
+
+// ---------------------------------------------------------------------------
+// Gamut mapping
+//
+// A different operation from the tone mapping above, and the two are easily confused.
+// Tone mapping compresses *luminance* into a range the destination can reach. Gamut mapping
+// brings *colours* inside the primaries the destination can make. Neither substitutes for the
+// other, and a pipeline can get one right while getting the other wrong - which is exactly
+// what F-33 was.
+// ---------------------------------------------------------------------------
+
+// A bounded, strictly increasing roll-off. Identity below the knee, so anything already
+// inside is left exactly where it was; above it the curve approaches 1.0 without ever
+// reaching it.
+//
+// That last property is the whole point. Clipping maps every value past the ceiling onto the
+// ceiling, so Display P3 red and BT.2020 red - two genuinely different colours - become the
+// same pixel and the distinction is destroyed rather than dimmed. A bounded monotone curve
+// cannot do that however hard it compresses, because distinct inputs keep distinct outputs.
+//
+// The tail is Reinhard rather than a tanh. Both are bounded and monotone, but tanh saturates
+// exponentially and is numerically 1.0 by about three units past the knee, which throws away
+// the top of a wide range; Reinhard decays as 1/x and keeps separating values.
+float gamutRolloff(float v, float knee) {
+    if (v <= knee)
+        return v;
+    float headroom = 1.0 - knee;
+    float excess   = v - knee;
+    return knee + headroom * (excess / (excess + headroom));
+}
+
+// The largest factor this component's distance from grey can be scaled by while staying
+// inside [0, 1]. A component sitting on the achromatic axis constrains nothing.
+float gamutChannelReach(float value, float grey) {
+    float delta = value - grey;
+    if (delta > 1e-6)
+        return (1.0 - grey) / delta;
+    if (delta < -1e-6)
+        return grey / -delta;
+    return 1.0e9;
+}
+
+// Brings a colour inside the unit cube without clipping it, holding hue.
+//
+// Distance from the achromatic axis is measured as a fraction of the distance that would just
+// reach the gamut boundary, and that fraction is what gets rolled off. So a colour at 1.3x the
+// boundary and one at 1.9x stay different afterwards, where projecting both onto the boundary
+// - however hue-preserving the projection - would merge them.
+//
+// `brightness` is the luminance row of the destination's RGB->XYZ matrix; mat3 is column-major
+// in GLSL, so callers pass vec3(m[0][1], m[1][1], m[2][1]) and not m[1].
+vec3 gamutCompress(vec3 color, vec3 brightness, float knee) {
+    float grey = clamp(dot(color, brightness), 0.0, 1.0);
+
+    float reach = min(gamutChannelReach(color.r, grey), min(gamutChannelReach(color.g, grey), gamutChannelReach(color.b, grey)));
+    if (reach >= 1.0e9)
+        return vec3(grey); // achromatic, nothing to compress
+
+    // reach >= 1 means the colour is already inside, so the ratio is <= 1 and the roll-off
+    // leaves everything below the knee untouched.
+    float ratio = 1.0 / reach;
+    return vec3(grey) + (color - vec3(grey)) * (gamutRolloff(ratio, knee) * reach);
+}
+
+// The same, for a colour in absolute nits bounded by `range`: normalise into the unit cube the
+// encoding is about to use, compress there, and put it back.
+//
+// A knee of 1.0 means "do nothing", which is what the caller passes when the source primaries
+// already fit inside the destination's. With nothing able to fall outside, compressing would
+// only desaturate an ordinary screenshot for no benefit.
+vec3 gamutCompressNit(vec3 color, vec3 brightness, vec2 range, float knee) {
+    if (knee >= 1.0)
+        return color;
+
+    float scale = range[1] - range[0];
+    if (scale <= 0.0)
+        return color;
+
+    return gamutCompress((color - range[0]) / scale, brightness, knee) * scale + range[0];
+}

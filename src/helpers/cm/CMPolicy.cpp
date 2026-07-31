@@ -134,6 +134,27 @@ SCMSettings NColorManagement::computeCMSettings(const SCMPolicyInputs& inputs) {
     const float SCALED_MAX_LUMINANCE = MAX_LUMINANCE * DST.luminances.reference / SRC.luminances.reference;
     const bool  NEEDS_TONEMAP        = SCALED_MAX_LUMINANCE >= DST_MAX_LUMINANCE * 1.01;
 
+    // Gamut compression for the capture copy, and whether it should run at all.
+    //
+    // The columns of convertMatrix are the source primaries expressed in the destination's, so
+    // a negative element says exactly "this source primary is outside the destination gamut".
+    // If none is negative the source triangle sits inside the destination's, no colour can fall
+    // outside, and clipping is already a no-op - so compressing would only desaturate the
+    // screenshot for nothing. Measured: with the knee applied unconditionally, an ordinary
+    // BT.709 red captured as (244, 45, 45) instead of (255, 0, 0), in every screenshot, whether
+    // or not any wide-gamut content was on screen.
+    //
+    // The knee is high because sRGB's toe magnifies small leaks: a colour on the gamut boundary
+    // has to stay very nearly on it, or a couple of percent of linear light in the other two
+    // channels shows up as a visibly washed-out primary. 0.95 leaves the inner 95% of the
+    // distance to the boundary untouched and still separates BT.709, P3 and BT.2020 red into
+    // clearly distinct pixels.
+    static constexpr float GAMUT_COMPRESS_KNEE = 0.95F;
+
+    const auto& CONVERT      = matrix.mat();
+    const bool  SRC_FITS_DST = std::ranges::all_of(
+        CONVERT, [](const auto& row) { return std::ranges::all_of(row, [](const double V) { return V >= -1e-6; }); });
+
     return SCMSettings{
         .sourceTF        = resolveSourceTF(inputs),
         .targetTF        = DST.transferFunction,
@@ -154,6 +175,7 @@ SCMSettings NColorManagement::computeCMSettings(const SCMPolicyInputs& inputs) {
         // curve: the source's range compressed into the fixed range the copy is encoded in.
         .mirrorSrcPeak           = MAX_LUMINANCE,
         .mirrorEetfParams        = {pqFromNits(SRC.getTFMinLuminance(-1)), pqFromNits(MAX_LUMINANCE), pqFromNits(SDR_MIN_LUMINANCE), pqFromNits(SDR_MAX_LUMINANCE)},
+        .mirrorGamutKnee         = SRC_FITS_DST ? 1.F : GAMUT_COMPRESS_KNEE,
         .needsSDRmod             = NEEDS_MOD,
         .sdrSaturation           = NEEDS_SDR_MOD && inputs.sdrSaturation > 0 ? inputs.sdrSaturation : 1.0F,
         .sdrBrightnessMultiplier = NEEDS_SDR_MOD && inputs.sdrBrightness > 0 ? inputs.sdrBrightness : 1.0F,

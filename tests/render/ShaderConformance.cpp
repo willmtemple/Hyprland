@@ -534,3 +534,93 @@ TEST_F(ShaderConformance, mirrorTonemapsHDRRatherThanClipping) {
         EXPECT_LE(MIRROR[i].g, 1.001F) << LEVELS[i] << " nit overflowed the capture range";
     }
 }
+
+// F-33. The capture copy is written into an unsigned buffer, so out-of-gamut colours - which
+// reach the mirror as *negative* components, because the work buffer is extended range - cannot
+// be stored. Clipping them lands every one on the gamut hull, so two genuinely different colours
+// become the same pixel: Display P3 red and BT.2020 red both captured as (255, 0, 0) on hardware.
+//
+// The distinction has to survive, not merely the brightness.
+TEST_F(ShaderConformance, mirrorSeparatesOutOfGamutPrimaries) {
+    auto settings = hdrSurfaceToWorkBuffer(1000.F, 400.F);
+    // As computeCMSettings() sets it when the source gamut is wider than the destination's.
+    settings.mirrorGamutKnee = 0.95F;
+
+    // Three reds of the *same* hue family at the same source code value. The source is BT.2020,
+    // so these are BT.709, Display P3 and BT.2020 red re-expressed in BT.2020 - which means all
+    // three are storable at the source and only the two wider ones leave BT.709 downstream.
+    const float               LEVEL  = sc<float>(pqFromNits(203.0));
+    const std::vector<SPixel> INPUTS = {
+        // BT.709 red in BT.2020, scaled to the same channel level.
+        {.r = LEVEL * 0.6274F, .g = LEVEL * 0.0691F, .b = LEVEL * 0.0164F, .a = 1.F},
+        // Display P3 red in BT.2020.
+        {.r = LEVEL * 0.8225F, .g = LEVEL * 0.0332F, .b = LEVEL * 0.0171F, .a = 1.F},
+        // BT.2020 red itself.
+        {.r = LEVEL, .g = 0.F, .b = 0.F, .a = 1.F},
+    };
+
+    run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_MIRROR, settings, INPUTS);
+    const auto MIRROR = lastMirror();
+    ASSERT_EQ(MIRROR.size(), INPUTS.size());
+
+    // Nothing may leave the range the copy is encoded in. This is the part clipping also
+    // satisfies, so it is necessary but nowhere near sufficient.
+    for (size_t i = 0; i < MIRROR.size(); ++i) {
+        EXPECT_GE(MIRROR[i].r, -1e-4F) << "primary " << i << " kept a negative red component";
+        EXPECT_GE(MIRROR[i].g, -1e-4F) << "primary " << i << " kept a negative green component";
+        EXPECT_GE(MIRROR[i].b, -1e-4F) << "primary " << i << " kept a negative blue component";
+        EXPECT_LE(MIRROR[i].r, 1.001F) << "primary " << i << " overflowed the capture range";
+    }
+
+    // The part clipping fails. Two different colours must not land on the same pixel. The
+    // threshold is one 8-bit code value: anything finer would not survive the capture buffer
+    // anyway, so asserting more would be asserting something we cannot observe.
+    constexpr float ONE_CODE = 1.F / 255.F;
+    for (size_t i = 1; i < MIRROR.size(); ++i) {
+        const float DELTA = std::abs(MIRROR[i].g - MIRROR[i - 1].g) + std::abs(MIRROR[i].b - MIRROR[i - 1].b);
+        EXPECT_GT(DELTA, ONE_CODE) << "primaries " << i - 1 << " and " << i << " are indistinguishable in the capture: (" << MIRROR[i - 1].r << ", " << MIRROR[i - 1].g << ", "
+                                   << MIRROR[i - 1].b << ") vs (" << MIRROR[i].r << ", " << MIRROR[i].g << ", " << MIRROR[i].b << ")";
+    }
+}
+
+// The other half of F-33's fix, and the more important one for everyday use: when the source
+// gamut already fits inside the destination's, computeCMSettings() disables compression by
+// passing a knee of 1.0, and the capture must then be untouched.
+//
+// Without this gate the fix is worse than the bug. Measured on the reference implementation, a
+// knee of 0.95 applied unconditionally captures an ordinary BT.709 red as (253, 16, 16) rather
+// than (255, 0, 0) - in every screenshot, whether or not any wide-gamut content is on screen.
+TEST_F(ShaderConformance, mirrorLeavesInGamutContentAloneWhenCompressionIsOff) {
+    auto settings            = hdrSurfaceToWorkBuffer(1000.F, 400.F);
+    settings.mirrorGamutKnee = 1.F;
+
+    const float               LEVEL  = sc<float>(pqFromNits(203.0));
+    const std::vector<SPixel> INPUTS = {
+        {.r = LEVEL, .g = 0.F, .b = 0.F, .a = 1.F},
+        {.r = 0.F, .g = LEVEL, .b = 0.F, .a = 1.F},
+        {.r = LEVEL, .g = LEVEL, .b = LEVEL, .a = 1.F},
+    };
+
+    run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_MIRROR, settings, INPUTS);
+    const auto WITH_KNEE_OFF = lastMirror();
+
+    settings.mirrorGamutKnee = 0.95F;
+    run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_MIRROR, settings, INPUTS);
+    const auto WITH_KNEE_ON = lastMirror();
+
+    ASSERT_EQ(WITH_KNEE_OFF.size(), INPUTS.size());
+    ASSERT_EQ(WITH_KNEE_ON.size(), INPUTS.size());
+
+    // The saturated primaries must differ between the two, or the knee is not doing anything and
+    // the test above proves nothing. Neutral white sits on the achromatic axis and is untouched
+    // either way, so it is excluded.
+    for (size_t i = 0; i < 2; ++i) {
+        const float DELTA = std::abs(WITH_KNEE_ON[i].g - WITH_KNEE_OFF[i].g);
+        EXPECT_GT(DELTA, 1.F / 255.F) << "the knee had no effect on primary " << i << ", so this comparison is vacuous";
+    }
+
+    // White is achromatic: no chroma to compress, so it must be identical either way.
+    EXPECT_NEAR(WITH_KNEE_ON[2].r, WITH_KNEE_OFF[2].r, 1e-4F) << "neutral white was altered by gamut compression";
+    EXPECT_NEAR(WITH_KNEE_ON[2].g, WITH_KNEE_OFF[2].g, 1e-4F) << "neutral white was altered by gamut compression";
+    EXPECT_NEAR(WITH_KNEE_ON[2].b, WITH_KNEE_OFF[2].b, 1e-4F) << "neutral white was altered by gamut compression";
+}

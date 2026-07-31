@@ -23,6 +23,7 @@ uniform float sdrBrightnessMultiplier;
 #if USE_MIRROR
 uniform vec4  mirrorEetfParams; // as eetfParams, but targeting the SDR range the capture uses
 uniform float mirrorSrcPeak;
+uniform float mirrorGamutKnee; // where gamut compression starts for the capture copy; 1.0 disables it
 #endif
 
 #if USE_TONEMAP

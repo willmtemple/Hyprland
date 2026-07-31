@@ -116,7 +116,7 @@ void main() {
 #endif
 #if USE_MIRROR
                           ,
-                          mirrorSrcPeak, mirrorEetfParams
+                          mirrorSrcPeak, mirrorEetfParams, mirrorGamutKnee
 #endif
 #endif
         );

@@ -39,6 +39,9 @@ namespace Render::Test {
         // As above, for the capture copy, which always targets SDR.
         float                mirrorSrcPeak = 80.F;
         std::array<float, 4> mirrorEetfParams{0.F, 1.F, 0.F, 1.F};
+        // 1.0 disables gamut compression, which is what computeCMSettings() sets whenever the
+        // source primaries already fit inside the destination's.
+        float                mirrorGamutKnee = 1.F;
         int                  tonemapMode   = 1;
         float                sdrSaturation = 1.F;
         float                sdrBrightness = 1.F;
