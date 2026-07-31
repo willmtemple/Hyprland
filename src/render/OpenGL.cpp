@@ -23,6 +23,7 @@
 #include "../protocols/core/Compositor.hpp"
 #include "../protocols/ColorManagement.hpp"
 #include "../helpers/cm/ColorManagement.hpp"
+#include "../helpers/cm/CMPolicy.hpp"
 #include "../managers/input/InputManager.hpp"
 #include "../managers/eventLoop/EventLoopManager.hpp"
 #include "../pointer/cursor/CursorManager.hpp"
@@ -64,6 +65,117 @@ using namespace NColorManagement;
 using namespace Desktop::View;
 using namespace Render;
 using namespace Render::GL;
+
+// The client CTM routing decisions, declared in OpenGL.hpp. Free of monitor, GL and config state
+// on purpose: the three call sites that used to hold this logic inline are in functions no test
+// can construct the world for, and getting any of them wrong turns night light off rather than
+// making it slightly wrong.
+
+bool Render::GL::clientCTMBelongsInShader(const SClientCTMRouting& routing) {
+    // Identity is left on the connector: it is a no-op there and costs a shader variant here.
+    if (routing.matrixIsIdentity)
+        return false;
+
+    // A matrix from the pre-v3 request has no defined space; every client of it calibrated its
+    // numbers against the connector multiplying encoded scanout. Rerouting those into linear
+    // light would change their colour on the day the compositor updates, which is exactly the
+    // silent semantics change the v3 request was added to end.
+    if (!routing.linearSemantics)
+        return false;
+
+    // No colour management shader runs at all, so there is nowhere else to apply it.
+    if (!routing.cmEnabled || !routing.cmSupported)
+        return false;
+
+    // m_noShaderCTM is a different mechanism despite the name: it puts a *primaries conversion*
+    // on the connector's CTM (optionally premultiplied by the client's, per
+    // render:non_shader_cm_interop) and disables the CM shader so direct scanout survives. While
+    // it is active the connector owns the matrix and the shader is not running.
+    if (routing.noShaderCM)
+        return false;
+
+    // With an ICC profile the conversion is a 3D LUT and the shader takes the USE_ICC branch,
+    // which has no linear-light stage to apply a matrix in.
+    if (routing.iccProfile)
+        return false;
+
+    // SDR included, and deliberately with no test for whether a colour management pass would
+    // otherwise run. The KMS CTM multiplies whatever encoding the scanout buffer carries, so the
+    // connector route was never right on an SDR output either - it was only less obviously wrong,
+    // and since hyprsunset began emitting a linear-light matrix it is the worse of the two. Saying
+    // yes here obliges chooseFinalBlit() to make a pass exist.
+    return true;
+}
+
+SFinalBlit Render::GL::chooseFinalBlit(const SFinalBlitInputs& inputs) {
+    // A client's matrix is applied in the shader's linear-light stage, so the pass has to run even
+    // when the conversion itself is a no-op - which is the ordinary case on an SDR output.
+    const bool NEEDS_CM_PASS = inputs.descriptionsDiffer || inputs.appliesClientCTM;
+
+    // Rendering into a capture buffer rather than at a monitor: the copy is deliberately taken
+    // upstream of the client matrix, and there is no connector involved to disagree with.
+    if (!inputs.normalRenderMode)
+        return {.route = FINAL_BLIT_PRIMITIVE, .forceCM = false};
+
+    if (!NEEDS_CM_PASS && !inputs.hasFinalScreenShader)
+        return {.route = FINAL_BLIT_PRIMITIVE, .forceCM = false};
+
+    // Convert first, then run the screen shader over the result. forceCM marks pass one as the
+    // owner of the matrix: pass two writes a texture that is already in the monitor's description,
+    // so without it pass two would qualify for the short-circuit below and apply the matrix a
+    // second time on a route that has no colour management at all.
+    if (NEEDS_CM_PASS && inputs.hasFinalScreenShader)
+        return {.route = FINAL_BLIT_TWO_PASS, .forceCM = true};
+
+    // One pass. forceCM is false in the screen-shader-only case, where there is no matrix and no
+    // conversion and the short-circuit is exactly what is wanted.
+    return {.route = FINAL_BLIT_SINGLE, .forceCM = NEEDS_CM_PASS};
+}
+
+SColorPass Render::GL::chooseColorPass(const SColorPassInputs& inputs) {
+    if (!inputs.cmEnabled || !inputs.cmSupported || inputs.monitorDoesNoShaderCM)
+        return {};
+
+    // Only on the final monitor pass: a client's matrix is a property of the whole output, so
+    // applying it while compositing individual surfaces into the work buffer would apply it once
+    // per surface. And only on the pass end() marked, so the two-pass route cannot tint twice.
+    const bool CLIENT_CTM = inputs.finalMonitorCM && inputs.forceCM && inputs.monitorAppliesClientCTM;
+
+    // Matching source and target descriptions normally mean there is nothing to do. A client
+    // matrix is the exception: it has to be applied even when the conversion around it is a no-op.
+    if (!inputs.descriptionsNeedCM && !CLIENT_CTM)
+        return {};
+
+    return {.colorManage = true, .applyClientCTM = CLIENT_CTM};
+}
+
+bool Render::GL::blitsStraightToOutput(bool applyFinalShader, bool forceCM, bool descriptionIdsMatch) {
+    return applyFinalShader && !forceCM && descriptionIdsMatch;
+}
+
+std::string Render::GL::describeShaderCTMCaveats(const SShaderCTMCaveats& caveats) {
+    std::vector<std::string> parts;
+
+    if (caveats.scanout == SCANOUT_CAVEAT_ENABLED)
+        parts.emplace_back("render:direct_scanout = enable, so a fullscreen surface that is scanned out will not be tinted");
+    else if (caveats.scanout == SCANOUT_CAVEAT_AUTO)
+        parts.emplace_back("render:direct_scanout = auto, so direct scanout is inhibited on this output while the matrix is set");
+
+    if (caveats.hardwareCursor)
+        parts.emplace_back("the hardware cursor is on a plane the compositor does not draw, so it will not be tinted");
+
+    if (caveats.screenShader)
+        parts.emplace_back("decoration:screen_shader now runs on already-tinted pixels");
+
+    std::string out;
+    for (const auto& P : parts) {
+        if (!out.empty())
+            out += "; ";
+        out += P;
+    }
+
+    return out;
+}
 
 static inline void loadGLProc(void* pProc, const char* name) {
     void* proc = rc<void*>(eglGetProcAddress(name));
@@ -809,24 +921,34 @@ void CHyprOpenGLImpl::end() {
         g_pHyprRenderer->bindFB(g_pHyprRenderer->m_renderData.outFB);
         blend(false);
 
-        const bool NEEDS_CM          = g_pHyprRenderer->m_renderData.pMonitor->m_imageDescription->value() != g_pHyprRenderer->m_renderData.mainFB->imageDescription()->value();
-        const bool HAS_FINAL_SHADER  = m_finalScreenShader->program() >= 1 || g_pHyprRenderer->m_crashingInProgress;
-        const bool PRIMITIVE_BLOCKED = NEEDS_CM || HAS_FINAL_SHADER;
+        // handleFullscreenSettings() has already set the connector to identity if the monitor
+        // applies a client's matrix in the shader, so a pass that does not run here does not leave
+        // the tint slightly wrong - it drops it entirely. On an SDR output nothing else would make
+        // the pass run: the work buffer carries the monitor's own image description, so the
+        // descriptions do not differ and this would be a straight blit.
+        const SFinalBlit BLIT = chooseFinalBlit({
+            .descriptionsDiffer   = g_pHyprRenderer->m_renderData.pMonitor->m_imageDescription->value() != g_pHyprRenderer->m_renderData.mainFB->imageDescription()->value(),
+            .appliesClientCTM     = g_pHyprRenderer->m_renderData.pMonitor->appliesClientCTMInShader(),
+            .hasFinalScreenShader = m_finalScreenShader->program() >= 1 || g_pHyprRenderer->m_crashingInProgress,
+            .normalRenderMode     = g_pHyprRenderer->m_renderMode == RENDER_MODE_NORMAL,
+        });
 
-        if LIKELY (!PRIMITIVE_BLOCKED || g_pHyprRenderer->m_renderMode != RENDER_MODE_NORMAL)
+        if LIKELY (BLIT.route == FINAL_BLIT_PRIMITIVE)
             renderTexturePrimitive(TEX, monbox);
-        else if (NEEDS_CM && HAS_FINAL_SHADER) {
+        else if (BLIT.route == FINAL_BLIT_TWO_PASS) {
             const auto tempFB   = g_pHyprRenderer->m_renderData.pMonitor->resources()->getUnusedWorkBuffer();
             const auto saveDesc = tempFB->imageDescription();
             tempFB->setImageDescription(g_pHyprRenderer->m_renderData.pMonitor->m_imageDescription);
             auto guard = g_pHyprRenderer->bindTempFB(tempFB);
             GLFB(tempFB)->clearAfterInvalidation();
-            renderTexture(TEX, monbox, {.finalMonitorCM = true});
+            // First pass converts and carries the client matrix, second runs the screen shader on
+            // the result.
+            renderTexture(TEX, monbox, {.finalMonitorCM = true, .forceCM = BLIT.forceCM});
             guard.reset();
             renderTexture(tempFB->getTexture(), monbox, {.finalMonitorCM = true});
             tempFB->setImageDescription(saveDesc);
         } else
-            renderTexture(TEX, monbox, {.finalMonitorCM = true});
+            renderTexture(TEX, monbox, {.finalMonitorCM = true, .forceCM = BLIT.forceCM});
 
         blend(true);
 
@@ -1367,10 +1489,23 @@ WP<CShader> CHyprOpenGLImpl::renderToFBInternal(SP<ITexture> tex, const STexture
     if (data.discardActive)
         shaderFeatures |= SH_FEAT_DISCARD;
 
-    const bool skipCM = !*PENABLECM || !m_cmSupported                   /* CM unsupported or disabled */
-        || g_pHyprRenderer->m_renderData.pMonitor->doesNoShaderCM()     /* no shader needed */
-        || !SOURCE_IMAGE_DESCRIPTION->needsCM(TARGET_IMAGE_DESCRIPTION) /* Source and target have matching image descriptions */
-        ;
+    // appliesClientCTMInShader() compares a 3x3 matrix, and this function runs for every textured
+    // draw in the frame, so it is only asked on a pass that could own the matrix. forceCM is set
+    // by end() and by nothing else, so skipping the question here cannot hide a live matrix from a
+    // pass that needs it - chooseColorPass() requires forceCM anyway.
+    const bool       APPLIES_CLIENT_CTM = data.forceCM && g_pHyprRenderer->m_renderData.pMonitor->appliesClientCTMInShader();
+
+    const SColorPass COLOR_PASS = chooseColorPass({
+        .cmEnabled               = *PENABLECM != 0,
+        .cmSupported             = m_cmSupported,
+        .monitorDoesNoShaderCM   = g_pHyprRenderer->m_renderData.pMonitor->doesNoShaderCM(),
+        .descriptionsNeedCM      = SOURCE_IMAGE_DESCRIPTION->needsCM(TARGET_IMAGE_DESCRIPTION),
+        .finalMonitorCM          = data.finalMonitorCM,
+        .forceCM                 = data.forceCM,
+        .monitorAppliesClientCTM = APPLIES_CLIENT_CTM,
+    });
+
+    const bool       skipCM = !COLOR_PASS.colorManage;
 
     if (g_pHyprRenderer->m_renderData.pMonitor->needsACopyFB())
         Log::logger->log(Log::TRACE, "CM: render to FB skip={} {} -> {}", skipCM, SOURCE_IMAGE_DESCRIPTION->value(), TARGET_IMAGE_DESCRIPTION->value());
@@ -1400,21 +1535,36 @@ WP<CShader> CHyprOpenGLImpl::renderToFBInternal(SP<ITexture> tex, const STexture
             if (!data.finalMonitorCM && settings.needsSDRmod)
                 shaderFeatures |= SH_FEAT_SDR_MOD;
 
-            // Only on the final monitor pass. A client's matrix is a property of the whole
-            // output, so applying it while compositing individual surfaces into the work buffer
-            // would apply it once per surface.
-            //
             // Set here rather than in computeCMSettings() because getCMSettings() caches on the
             // source and destination image description ids alone; a matrix that a client can
             // change at any time must not be able to end up in that cache.
-            if (data.finalMonitorCM && g_pHyprRenderer->m_renderData.pMonitor->appliesClientCTMInShader()) {
+            if (COLOR_PASS.applyClientCTM) {
                 const auto& CTM = g_pHyprRenderer->m_renderData.pMonitor->m_ctm.getMatrix();
 
                 settings.needsClientCTM = true;
-                settings.clientCTM      = {{
-                    {CTM[0], CTM[1], CTM[2]},
-                    {CTM[3], CTM[4], CTM[5]},
-                    {CTM[6], CTM[7], CTM[8]},
+
+                // The client's nine numbers are in the protocol's canonical basis, BT.709. The
+                // shader applies them after convertMatrix, i.e. in this output's own primaries,
+                // so they are conjugated into that basis first. Skipping this evaluates a BT.709
+                // matrix in BT.2020 on a wide-gamut output: measured, a 4000 K request landing at
+                // 3281 K with a magenta cast. On a BT.709 output the conjugation is exactly the
+                // identity, which CTMBasis.cpp pins down.
+                settings.clientCTM = NColorManagement::clientCTMInPrimaries(
+                    {{
+                        {CTM[0], CTM[1], CTM[2]},
+                        {CTM[3], CTM[4], CTM[5]},
+                        {CTM[6], CTM[7], CTM[8]},
+                    }},
+                    TARGET_IMAGE_DESCRIPTION->getPrimaries());
+
+                // What actually went to the GPU, kept for hyprctl cm. Deliberately recorded here,
+                // at the upload, rather than recomputed by the reader: a diagnostic that shares
+                // an implementation with the thing it checks can share its bugs too.
+                const auto& UP = settings.clientCTM;
+                g_pHyprRenderer->m_renderData.pMonitor->m_lastShaderClientCTM = Mat3x3{std::array<float, 9>{
+                    sc<float>(UP[0][0]), sc<float>(UP[0][1]), sc<float>(UP[0][2]), //
+                    sc<float>(UP[1][0]), sc<float>(UP[1][1]), sc<float>(UP[1][2]), //
+                    sc<float>(UP[2][0]), sc<float>(UP[2][1]), sc<float>(UP[2][2]), //
                 }};
 
                 shaderFeatures |= SH_FEAT_CLIENT_CTM;
@@ -1545,7 +1695,19 @@ void CHyprOpenGLImpl::renderTextureInternal(SP<ITexture> tex, const CBox& box, c
 
     const auto& glMatrix = g_pHyprRenderer->projectBoxToTarget(newBox, TRANSFORM);
 
-    const bool  renderToOutput = m_applyFinalShader && tex->m_imageDescription->id() == g_pHyprRenderer->m_renderData.pMonitor->m_imageDescription->id();
+    // "Already in the monitor's description, so just run the screen shader and blit." That is no
+    // longer sufficient on its own: a client's CTM still has to be applied, and this branch skips
+    // renderToFBInternal() and with it all of the colour management. end() sets forceCM on the
+    // pass that owns the matrix.
+    // A texture that was never tagged has a null description - cursors, snapshots and the UI
+    // textures of the very first frame all arrive here that way - and untagged is never
+    // "already in the monitor's description". The previous form of this expression hid the
+    // dereference behind &&'s short circuit; hoisting it into blitsStraightToOutput()'s
+    // argument list made the evaluation unconditional, and the first such texture crashed the
+    // compositor before its first frame completed.
+    const bool DESCRIPTIONS_MATCH =
+        tex->m_imageDescription.valid() && tex->m_imageDescription->id() == g_pHyprRenderer->m_renderData.pMonitor->m_imageDescription->id();
+    const bool renderToOutput = blitsStraightToOutput(m_applyFinalShader, data.forceCM, DESCRIPTIONS_MATCH);
 
     glActiveTexture(GL_TEXTURE0);
     tex->bind();

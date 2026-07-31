@@ -612,7 +612,8 @@ static std::string cmMonitorData(PHLMONITOR m, eHyprCtlOutputFormat format) {
         "clientCTM": {},
         "clientCTMSet": {},
         "clientCTMPending": {},
-        "clientCTMAppliedIn": "{}"
+        "clientCTMAppliedIn": "{}",
+        "uploadedClientCTM": {}
     }},
     "source": {}
 }},)#",
@@ -623,7 +624,7 @@ static std::string cmMonitorData(PHLMONITOR m, eHyprCtlOutputFormat format) {
             m->m_sdrMinLuminance, m->m_sdrMaxLuminance, m->minLuminance(), m->maxLuminance(), m->maxAvgLuminance(), m->m_imageDescription->id(),
             cmImageDescriptionData(m->m_imageDescription->value(), format, "    "), cmHDRMetadataData(STATE.hdrMetadata, format, "    "), cmMatrixData(STATE.ctm, format),
             cmBool(STATE.ctm == Mat3x3::identity()), cmBool(m->doesNoShaderCM()), cmMatrixData(m->m_ctm, format), cmBool(CLIENT_CTM_SET), cmBool(m->m_ctmUpdated),
-            CLIENT_CTM_APPLIED_IN, cmSourceData(m, format, "    "));
+            CLIENT_CTM_APPLIED_IN, cmMatrixData(m->m_lastShaderClientCTM, format), cmSourceData(m, format, "    "));
     }
 
     return std::format("Monitor {} (ID {}):\n"
@@ -660,6 +661,7 @@ static std::string cmMonitorData(PHLMONITOR m, eHyprCtlOutputFormat format) {
                        "\t\tclientCTMSet: {}\n"
                        "\t\tclientCTMPending: {}\n"
                        "\t\tclientCTMAppliedIn: {}\n"
+                       "\t\tuploadedClientCTM: {}\n"
                        "\tsource:\n{}"
                        "\n",
                        m->m_name, m->m_id, m->m_shortDescription, cmBool(m->m_enabled), NCMType::toString(m->m_cmType), cmBool(m->supportsWideColor()), cmBool(m->supportsHDR()),
@@ -668,7 +670,7 @@ static std::string cmMonitorData(PHLMONITOR m, eHyprCtlOutputFormat format) {
                        NTransferFunction::toString(m->m_sdrEotf), m->m_sdrBrightness, m->m_sdrSaturation, m->m_sdrMinLuminance, m->m_sdrMaxLuminance, m->minLuminance(),
                        m->maxLuminance(), m->maxAvgLuminance(), m->m_imageDescription->id(), cmImageDescriptionData(m->m_imageDescription->value(), format, "\t\t"),
                        cmHDRMetadataData(STATE.hdrMetadata, format, "\t\t"), cmMatrixData(STATE.ctm, format), cmBool(STATE.ctm == Mat3x3::identity()), cmBool(m->doesNoShaderCM()),
-                       cmMatrixData(m->m_ctm, format), cmBool(CLIENT_CTM_SET), cmBool(m->m_ctmUpdated), CLIENT_CTM_APPLIED_IN, cmSourceData(m, format, "\t\t"));
+                       cmMatrixData(m->m_ctm, format), cmBool(CLIENT_CTM_SET), cmBool(m->m_ctmUpdated), CLIENT_CTM_APPLIED_IN, cmMatrixData(m->m_lastShaderClientCTM, format), cmSourceData(m, format, "\t\t"));
 }
 
 static std::string cmRequest(eHyprCtlOutputFormat format, std::string request) {

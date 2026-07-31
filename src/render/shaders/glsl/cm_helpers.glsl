@@ -322,7 +322,15 @@ vec4
     // pixColor is unpremultiplied linear light in the destination primaries here, carried in
     // nits. A matrix is a linear operator, so the nit scaling passes straight through it and the
     // result is the same as applying it to a 0-1 normalised triple.
-    pixColor.rgb = clientCTM * pixColor.rgb;
+    //
+    // Applied to the light *above the display's black floor*, not to the raw nit value. The
+    // encoding on the way out subtracts dstTFRange[0] again, so applying the matrix to the raw
+    // value makes the whole transform affine: a constant of range0 * (M*white - white) / span is
+    // added to every pixel. For a warming matrix that constant is negative in G and B, and at
+    // the dark end it clamps - on a gamma-2.2 output with the 0.2 cd/m2 default floor, a code-8
+    // neutral grey came out (8, 2, 0), red, where the connector route gives (8, 5, 3). Black is
+    // the display's residual glow; a colour transform cannot tint it and should not try.
+    pixColor.rgb = vec3(dstTFRange[0]) + clientCTM * (pixColor.rgb - vec3(dstTFRange[0]));
 #endif
 
     pixColor.a = finalAlpha;

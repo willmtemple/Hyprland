@@ -2435,7 +2435,42 @@ void IHyprRenderer::handleFullscreenSettings(PHLMONITOR pMonitor) {
         // When the colour management shader applies the client's matrix, the connector has to
         // stay neutral or it would be applied twice - once in linear light and once again on the
         // encoded signal. See F-13 and CMonitor::appliesClientCTMInShader().
-        const Mat3x3 WANTED = pMonitor->appliesClientCTMInShader() ? Mat3x3::identity() : pMonitor->m_ctm;
+        const bool   SHADER_ROUTE = pMonitor->appliesClientCTMInShader();
+        const Mat3x3 WANTED       = SHADER_ROUTE ? Mat3x3::identity() : pMonitor->m_ctm;
+
+        // Taking the matrix off the connector takes it off everything the connector covered that
+        // the compositor does not draw. Each of those is a change in what an existing option does
+        // while its value is unchanged, so say it rather than let it be discovered - AGENTS.md
+        // forbids changing an option's behaviour silently, and none of these can be fixed from
+        // here.
+        //
+        // This runs on every commit, so the caveats are compared as four flags and the sentence is
+        // only built when they change. Leaving the shader route forgets them, so plugging night
+        // light back in says it again.
+        static std::unordered_map<std::string, uint8_t> lastSaid;
+
+        if (!SHADER_ROUTE)
+            lastSaid.erase(pMonitor->m_name);
+        else {
+            static auto                         PDIRECTSCANOUT = CConfigValue<Config::INTEGER>("render:direct_scanout");
+            static auto                         PSCREENSHADER  = CConfigValue<std::string>("decoration:screen_shader");
+
+            const Render::GL::SShaderCTMCaveats CAVEATS = {
+                .scanout        = *PDIRECTSCANOUT == 1 ? Render::GL::SCANOUT_CAVEAT_ENABLED :
+                    *PDIRECTSCANOUT == 2               ? Render::GL::SCANOUT_CAVEAT_AUTO :
+                                                         Render::GL::SCANOUT_CAVEAT_NONE,
+                .hardwareCursor = !pMonitor->shouldUseSoftwareCursors(),
+                .screenShader   = !(*PSCREENSHADER).empty(),
+            };
+
+            const uint8_t KEY = sc<uint8_t>(1 | (CAVEATS.scanout << 1) | (CAVEATS.hardwareCursor ? 8 : 0) | (CAVEATS.screenShader ? 16 : 0));
+
+            if (auto& said = lastSaid[pMonitor->m_name]; said != KEY) {
+                said = KEY;
+                if (const auto TEXT = Render::GL::describeShaderCTMCaveats(CAVEATS); !TEXT.empty())
+                    Log::logger->log(Log::WARN, "[CM] {}: a client colour matrix is applied by the compositor instead of the connector, so {}", pMonitor->m_name, TEXT);
+            }
+        }
 
         // Compared against what the connector already carries as well as testing m_ctmUpdated,
         // because which of the two routes owns the matrix can change with no client involvement

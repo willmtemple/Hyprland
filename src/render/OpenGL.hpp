@@ -52,6 +52,112 @@ namespace Config {
 
 namespace Render::GL {
 
+    // ---------------------------------------------------------------------------------------
+    // Where a client's colour matrix is applied.
+    //
+    // hyprland-ctm-control-v1 hands the compositor one 3x3 matrix per output. There are exactly
+    // two places it can be applied and they are not equivalent:
+    //
+    //   * the connector's KMS CTM property, which multiplies the *encoded* scanout signal, and
+    //   * the colour management shader, which multiplies light.
+    //
+    // Exactly one of them may carry it, or the matrix is applied twice. The choice is spread
+    // over three files - CMonitor::appliesClientCTMInShader() decides, handleFullscreenSettings()
+    // programs the connector on the strength of that decision, and end() has to make a shader
+    // pass exist for it to land in - so the decisions themselves live here, free of monitor, GL
+    // and config state, where they can be tested. The callers gather the state and act on the
+    // answer; these functions only answer.
+    //
+    // The reason this is worth separating out: on a plain SDR output the final colour management
+    // pass does not otherwise run at all (the work buffer already carries the monitor's own image
+    // description, so there is nothing to convert), and the short-circuit in renderTextureInternal
+    // skips renderToFBInternal entirely for the same reason. Getting either wrong does not tint
+    // the screen slightly incorrectly - it turns night light off while the connector sits at
+    // identity. See SURPRISES.md C8.
+    // ---------------------------------------------------------------------------------------
+
+    struct SClientCTMRouting {
+        bool matrixIsIdentity = true;  // no client matrix, or one that does nothing
+        // set_ctm_for_output_precise declares its elements linear light in BT.709, which is the
+        // only thing the shader route can correctly apply. A matrix from the original request
+        // has no defined space and its clients calibrated against the connector, so it keeps the
+        // connector no matter what else is true.
+        bool linearSemantics  = false;
+        bool cmEnabled        = false; // render:cm_enabled
+        bool cmSupported      = false; // the colour management shaders compiled
+        bool noShaderCM       = false; // CMonitor::m_noShaderCTM: the connector carries a conversion
+        bool iccProfile       = false; // the output's conversion is a 3D LUT, with no linear stage
+    };
+
+    // True when the shader owns the matrix and the connector must be left at identity.
+    bool clientCTMBelongsInShader(const SClientCTMRouting& routing);
+
+    enum eFinalBlit : uint8_t {
+        FINAL_BLIT_PRIMITIVE = 0, // straight blit, no shader at all
+        FINAL_BLIT_SINGLE,        // one pass into the output
+        FINAL_BLIT_TWO_PASS,      // convert into a work buffer, then run the screen shader on it
+    };
+
+    struct SFinalBlitInputs {
+        bool descriptionsDiffer   = false; // work buffer is not already in the monitor's description
+        bool appliesClientCTM     = false; // clientCTMBelongsInShader() said yes for this monitor
+        bool hasFinalScreenShader = false; // decoration:screen_shader, or the crash glitch shader
+        bool normalRenderMode     = true;  // false while rendering into a capture buffer
+    };
+
+    struct SFinalBlit {
+        eFinalBlit route = FINAL_BLIT_PRIMITIVE;
+        // Marks the one pass that owns the client matrix. Also keeps that pass off the
+        // screen-shader short-circuit below, which would otherwise skip all colour management.
+        bool forceCM = false;
+    };
+
+    // What end() does with the composited work buffer.
+    SFinalBlit chooseFinalBlit(const SFinalBlitInputs& inputs);
+
+    struct SColorPassInputs {
+        bool cmEnabled               = false; // render:cm_enabled
+        bool cmSupported             = false;
+        bool monitorDoesNoShaderCM   = false; // CMonitor::doesNoShaderCM()
+        bool descriptionsNeedCM      = false; // source->needsCM(target)
+        bool finalMonitorCM          = false; // this draw is the work buffer -> monitor pass
+        bool forceCM                 = false; // SFinalBlit::forceCM, as set by end()
+        bool monitorAppliesClientCTM = false;
+    };
+
+    struct SColorPass {
+        bool colorManage    = false; // run doColorManagement() at all
+        bool applyClientCTM = false;
+    };
+
+    // What one draw call does about colour, in renderToFBInternal().
+    SColorPass chooseColorPass(const SColorPassInputs& inputs);
+
+    // renderTextureInternal()'s "the texture is already in the monitor's description, so just run
+    // the screen shader and blit" path. It bypasses renderToFBInternal() and with it every scrap
+    // of colour management, which is correct only when there is nothing left to do.
+    bool blitsStraightToOutput(bool applyFinalShader, bool forceCM, bool descriptionIdsMatch);
+
+    // render:direct_scanout's two non-disabled values pull in opposite directions once the shader
+    // owns the matrix, and they are one option, so they are one field: two independent booleans
+    // would admit a state the caller cannot produce and a message that names both.
+    enum eScanoutCaveat : uint8_t {
+        SCANOUT_CAVEAT_NONE = 0, // = disable, so nothing bypasses the compositor
+        SCANOUT_CAVEAT_ENABLED,  // = enable: scanout wins and a scanned-out surface loses the tint
+        SCANOUT_CAVEAT_AUTO,     // = auto: the tint wins and scanout is given up while it is set
+    };
+
+    // Things the shader route cannot cover that the connector's CTM did. Each is a real change
+    // to what an existing option does, so each has to be said out loud rather than discovered.
+    struct SShaderCTMCaveats {
+        eScanoutCaveat scanout        = SCANOUT_CAVEAT_NONE;
+        bool           hardwareCursor = false; // the cursor is on a plane the compositor does not draw
+        bool           screenShader   = false; // decoration:screen_shader is set
+    };
+
+    // One sentence per applicable caveat, semicolon separated. Empty when there are none.
+    std::string describeShaderCTMCaveats(const SShaderCTMCaveats& caveats);
+
     struct SVertex {
         float x, y; // position
         float u, v; // uv
@@ -178,17 +284,23 @@ namespace Render::GL {
             uint8_t                wrapX = WRAP_CLAMP_TO_EDGE, wrapY = WRAP_CLAMP_TO_EDGE;
             bool                   cmBackToSRGB   = false;
             bool                   finalMonitorCM = false;
+            // Take the colour management path even when the source and destination image
+            // descriptions match, and never short-circuit to the final screen shader. Set by
+            // end() for the pass that has to carry a client's CTM: on an SDR output the work
+            // buffer is usually already in the monitor's description, so nothing else would make
+            // the pass run and the matrix would be silently dropped.
+            bool            forceCM = false;
 
-            uint8_t                discardMode    = DISCARD_OPAQUE;
-            float                  discardOpacity = 0.f;
+            uint8_t         discardMode    = DISCARD_OPAQUE;
+            float           discardOpacity = 0.f;
 
-            CRegion                clipRegion;
-            PHLLSREF               currentLS;
+            CRegion         clipRegion;
+            PHLLSREF        currentLS;
 
-            Vector2D               primarySurfaceUVTopLeft     = Vector2D(-1, -1);
-            Vector2D               primarySurfaceUVBottomRight = Vector2D(-1, -1);
+            Vector2D        primarySurfaceUVTopLeft     = Vector2D(-1, -1);
+            Vector2D        primarySurfaceUVBottomRight = Vector2D(-1, -1);
 
-            SMotionBlurData        motionBlur;
+            SMotionBlurData motionBlur;
         };
 
         struct SBorderRenderData {

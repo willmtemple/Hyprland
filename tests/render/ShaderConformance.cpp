@@ -830,3 +830,64 @@ TEST_F(ShaderConformance, clientCTMDoesNotReachTheMirrorCopy) {
         EXPECT_FLOAT_EQ(TINTED_MIRROR[i].b, NEUTRAL_MIRROR[i].b) << NITS[i] << " nit: the client CTM leaked into the capture's blue channel";
     }
 }
+
+// The client matrix on an SDR output must act on the light above the display's black floor.
+//
+// The encode on the way out subtracts dstTFRange[0], so a matrix applied to the raw nit value
+// makes the whole transform affine: every pixel gains a constant range0 * (M*white - white) /
+// span. For a warming matrix that constant is negative in green and blue, and at the dark end
+// it clamps to zero - a code-8 neutral grey through hyprsunset's live 4000 K matrix came out
+// (8, 2, 0), pure red, where the connector route gives (8, 5, 3). Independently derived: the
+// offset is 0.2/79.8 * (0, -0.340, -0.621) = (0, -0.00085, -0.00156) linear, which swallows
+// everything below roughly code 28.
+//
+// Above-black application removes the constant. Dark neutral input must come out with every
+// channel scaled by its own gain - never zeroed, and never tinted harder than the gain says.
+TEST_F(ShaderConformance, clientCTMOnAnSDROutputDoesNotCrushDarkGreys) {
+    auto settings               = SShaderInvocation{};
+    settings.sourceTF           = TF_GAMMA22;
+    settings.targetTF           = TF_GAMMA22;
+    settings.srcTFRange         = {0.2F, 80.F};
+    settings.dstTFRange         = {0.2F, 80.F};
+    settings.convertMatrix      = IDENTITY_MATRIX;
+    settings.targetPrimariesXYZ = BT709_TO_XYZ;
+
+    // hyprsunset's live 4000 K white response, as a diagonal so each channel reads on its own.
+    constexpr float RGAIN = 1.0F, GGAIN = 0.6604F, BGAIN = 0.3791F;
+    settings.clientCTM = {RGAIN, 0.F, 0.F, 0.F, GGAIN, 0.F, 0.F, 0.F, BGAIN};
+
+    // Encoded grey codes spanning the region the affine constant destroys (below ~28) and a
+    // mid tone as a control. Inputs are code values because a gamma-2.2 source is what an SDR
+    // desktop actually is; the fixture decodes them.
+    const std::vector<double> CODES = {4, 8, 16, 32, 128};
+
+    std::vector<SPixel>       inputs;
+    for (const double C : CODES) {
+        const float V = sc<float>(C / 255.0);
+        inputs.push_back({.r = V, .g = V, .b = V, .a = 1.F});
+    }
+
+    const auto OUT = run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_CLIENT_CTM, settings, inputs);
+    ASSERT_EQ(OUT.size(), inputs.size());
+
+    for (size_t i = 0; i < OUT.size(); ++i) {
+        // Above-black application of a diagonal gain g to a grey at above-black light L gives
+        // exactly g*L above black, i.e. out_code = (g * in_code^2.2)^(1/2.2) = g^(1/2.2) * code.
+        const double IN = CODES[i] / 255.0;
+        const double WANT_G = std::pow(GGAIN * std::pow(IN, 2.2), 1.0 / 2.2);
+        const double WANT_B = std::pow(BGAIN * std::pow(IN, 2.2), 1.0 / 2.2);
+
+        // One 8-bit code value of slack: the fixture reads back float, but the claim defended
+        // here is about what survives an 8-bit encode.
+        constexpr double CODE = 1.0 / 255.0;
+        EXPECT_NEAR(OUT[i].r, IN, CODE) << "code " << CODES[i] << ": red moved under a unit red gain";
+        EXPECT_NEAR(OUT[i].g, WANT_G, CODE) << "code " << CODES[i] << ": green off its own gain";
+        EXPECT_NEAR(OUT[i].b, WANT_B, CODE) << "code " << CODES[i] << ": blue off its own gain";
+
+        // The failure being guarded against: a channel crushed to zero while its input was not.
+        if (CODES[i] >= 8) {
+            EXPECT_GT(OUT[i].g, 0.0F) << "code " << CODES[i] << ": green crushed to black";
+            EXPECT_GT(OUT[i].b, 0.0F) << "code " << CODES[i] << ": blue crushed to black";
+        }
+    }
+}

@@ -91,6 +91,30 @@ static eTransferFunction resolveSourceTF(const SCMPolicyInputs& inputs) {
     }
 }
 
+SColorMatrix NColorManagement::conjugateMatrix(const SColorMatrix& matrix, const SColorMatrix& toBasis) {
+    // Non-const: CMatrix3::mat() is not a const member.
+    auto toB   = Hyprgraphics::CMatrix3(toBasis);
+    auto fromB = toB.invert();
+
+    // Inverted rather than derived from the reverse primaries conversion so that it is exactly
+    // the inverse of the matrix used on the left, not merely a matrix that ought to agree with
+    // it. With both computed independently a disagreement would show up as a small tint that
+    // nothing measures.
+    auto result = toB * Hyprgraphics::CMatrix3(matrix) * fromB;
+    return result.mat();
+}
+
+SColorMatrix NColorManagement::clientCTMInPrimaries(const SColorMatrix& ctm, const WP<const CPrimaries>& dstPrimaries) {
+    if (!dstPrimaries || dstPrimaries->value() == CLIENT_CTM_PRIMARIES)
+        return ctm;
+
+    // The same conversion computeCMSettings() puts in convertMatrix, from the same cache: the
+    // canonical basis into the destination's. Deliberately not read off convertMatrix itself,
+    // which is source-to-destination and whose source is only incidentally BT.709.
+    auto toDst = CPrimaries::from(CLIENT_CTM_PRIMARIES)->convertMatrix(dstPrimaries);
+    return conjugateMatrix(ctm, toDst.mat());
+}
+
 SCMSettings NColorManagement::computeCMSettings(const SCMPolicyInputs& inputs) {
     const auto& SRC = inputs.src->value();
     const auto& DST = inputs.dst->value();

@@ -37,7 +37,7 @@ CHyprlandCTMControlResource::CHyprlandCTMControlResource(UP<CHyprlandCtmControlM
             }
         }
 
-        storeCTM(output, MAT);
+        storeCTM(output, MAT, false);
     });
 
     m_resource->setSetCtmForOutputPrecise([this](CHyprlandCtmControlManagerV1* r, wl_resource* output, int32_t mat0, int32_t mat1, int32_t mat2, int32_t mat3, int32_t mat4,
@@ -67,7 +67,7 @@ CHyprlandCTMControlResource::CHyprlandCTMControlResource(UP<CHyprlandCtmControlM
             }
         }
 
-        storeCTM(output, MAT);
+        storeCTM(output, MAT, true);
     });
 
     m_resource->setCommit([this](CHyprlandCtmControlManagerV1* r) {
@@ -78,18 +78,19 @@ CHyprlandCTMControlResource::CHyprlandCTMControlResource(UP<CHyprlandCtmControlM
 
         for (auto& m : State::monitorState()->monitors()) {
             if (!m_ctms.contains(m->m_name)) {
-                PROTO::ctm->setCTM(m, Mat3x3::identity());
+                PROTO::ctm->setCTM(m, Mat3x3::identity(), false);
                 continue;
             }
 
-            PROTO::ctm->setCTM(m, m_ctms.at(m->m_name));
+            const auto& STORED = m_ctms.at(m->m_name);
+            PROTO::ctm->setCTM(m, STORED.mat, STORED.linearBT709);
         }
     });
 }
 
 // Shared tail of both set_ctm_for_output requests: everything after validation, which is the same
 // for either encoding.
-void CHyprlandCTMControlResource::storeCTM(wl_resource* output, const std::array<float, 9>& mat) {
+void CHyprlandCTMControlResource::storeCTM(wl_resource* output, const std::array<float, 9>& mat, bool linearBT709) {
     if (m_blocked)
         return;
 
@@ -103,9 +104,9 @@ void CHyprlandCTMControlResource::storeCTM(wl_resource* output, const std::array
     if UNLIKELY (!PMONITOR)
         return; // ?!?!
 
-    m_ctms[PMONITOR->m_name] = mat;
+    m_ctms[PMONITOR->m_name] = {.mat = mat, .linearBT709 = linearBT709};
 
-    LOGM(Log::DEBUG, "CTM set for output {}: {}", PMONITOR->m_name, m_ctms.at(PMONITOR->m_name).toString());
+    LOGM(Log::DEBUG, "CTM set for output {} ({}): {}", PMONITOR->m_name, linearBT709 ? "linear bt709" : "legacy", m_ctms.at(PMONITOR->m_name).mat.toString());
 }
 
 void CHyprlandCTMControlResource::block() {
@@ -120,7 +121,7 @@ CHyprlandCTMControlResource::~CHyprlandCTMControlResource() {
         return;
 
     for (auto& m : State::monitorState()->monitors()) {
-        PROTO::ctm->setCTM(m, Mat3x3::identity());
+        PROTO::ctm->setCTM(m, Mat3x3::identity(), false);
     }
 }
 
@@ -169,9 +170,9 @@ CHyprlandCTMControlProtocol::SCTMData::SCTMData() {
     Animation::mgr()->createAnimation(0.f, progress, Config::animationTree()->getAnimationPropertyConfig("__internal_fadeCTM"), AVARDAMAGE_NONE);
 }
 
-void CHyprlandCTMControlProtocol::setCTM(PHLMONITOR monitor, const Mat3x3& ctm) {
+void CHyprlandCTMControlProtocol::setCTM(PHLMONITOR monitor, const Mat3x3& ctm, bool linearBT709) {
     if (!isCTMAnimationEnabled()) {
-        monitor->setCTM(ctm);
+        monitor->setCTM(ctm, linearBT709);
         return;
     }
 
@@ -182,13 +183,14 @@ void CHyprlandCTMControlProtocol::setCTM(PHLMONITOR monitor, const Mat3x3& ctm) 
 
     auto& data = m_ctmDatas.at(monitor);
 
-    data->ctmFrom = data->ctmTo;
-    data->ctmTo   = ctm;
+    data->ctmFrom     = data->ctmTo;
+    data->ctmTo       = ctm;
+    data->linearBT709 = linearBT709;
 
     data->progress->setValueAndWarp(0.F);
     *data->progress = 1.F;
 
-    monitor->setCTM(data->ctmFrom);
+    monitor->setCTM(data->ctmFrom, linearBT709);
 
     data->progress->setUpdateCallback([monitor = PHLMONITORREF{monitor}, this](auto) {
         if (!monitor || !m_ctmDatas.contains(monitor))
@@ -203,16 +205,16 @@ void CHyprlandCTMControlProtocol::setCTM(PHLMONITOR monitor, const Mat3x3& ctm) 
             mtx[i] = std::lerp(from[i], to[i], PROGRESS);
         }
 
-        monitor->setCTM(mtx);
+        monitor->setCTM(mtx, data->linearBT709);
     });
 
     data->progress->setCallbackOnEnd([monitor = PHLMONITORREF{monitor}, this](auto) {
         if (!monitor || !m_ctmDatas.contains(monitor)) {
             if (monitor)
-                monitor->setCTM(Mat3x3::identity());
+                monitor->setCTM(Mat3x3::identity(), false);
             return;
         }
         auto& data = m_ctmDatas.at(monitor);
-        monitor->setCTM(data->ctmTo);
+        monitor->setCTM(data->ctmTo, data->linearBT709);
     });
 }

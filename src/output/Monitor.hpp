@@ -143,6 +143,15 @@ namespace Monitor {
 
         // ctm
         Mat3x3 m_ctm        = Mat3x3::identity();
+        // True when the matrix arrived via set_ctm_for_output_precise, whose elements the
+        // protocol defines as linear light in BT.709. A matrix from the original request has no
+        // defined space; every client of it calibrated against the connector route, so it keeps
+        // that route unconditionally.
+        bool   m_ctmLinearBT709 = false;
+        // The conjugated matrix most recently uploaded to the CM shader, exactly as sent. Read
+        // by hyprctl cm; written only at the upload site in OpenGL.cpp so the diagnostic reports
+        // what happened rather than what should have.
+        Mat3x3 m_lastShaderClientCTM = Mat3x3::identity();
         bool   m_ctmUpdated = false;
 
         // for tearing
@@ -289,7 +298,7 @@ namespace Monitor {
         void         handleDSleave();
         bool         canAttemptDirectScanoutFast() const;
         bool         isMultiGPU();
-        void         setCTM(const Mat3x3& ctm);
+        void         setCTM(const Mat3x3& ctm, bool linearBT709);
         void         onCursorMovedOnMonitor();
         void         setDPMS(bool on);
         bool         shouldUseSoftwareCursors();

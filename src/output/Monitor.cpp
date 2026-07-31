@@ -1796,9 +1796,10 @@ void CMonitor::scheduleDone() {
     });
 }
 
-void CMonitor::setCTM(const Mat3x3& ctm_) {
-    m_ctm        = ctm_;
-    m_ctmUpdated = true;
+void CMonitor::setCTM(const Mat3x3& ctm_, bool linearBT709) {
+    m_ctm            = ctm_;
+    m_ctmLinearBT709 = linearBT709;
+    m_ctmUpdated     = true;
     scheduleFrame(Aquamarine::IOutput::scheduleFrameReason::AQ_SCHEDULE_NEEDS_FRAME);
 }
 
@@ -2046,9 +2047,20 @@ uint16_t CMonitor::isDSBlocked(bool full) {
         }
 
         // A client's colour matrix is applied by the colour management shader on this monitor
-        // (F-13: the connector's CTM multiplies encoded PQ, which is not a colour transform), and
-        // a scanned-out buffer never reaches that shader. Compositing is the only way to honour
-        // it, so inhibit scanout while one is active.
+        // (F-13: the connector's CTM multiplies the encoded scanout signal, which is not a colour
+        // transform), and a scanned-out buffer never reaches that shader. Compositing is the only
+        // way to honour it, so inhibit scanout while one is active.
+        //
+        // This now fires on SDR outputs as well as HDR ones, because appliesClientCTMInShader()
+        // does. The narrow reading is that a fullscreen game plus a night-light client no longer
+        // scans out on an ordinary monitor either; the trade is a composited frame against a
+        // dropped tint, and it is the same trade HDR outputs have made since the shader route
+        // existed. handleFullscreenSettings() logs it.
+        //
+        // Note what this is *not*: it is reached only after the two checks above have established
+        // that there is a fullscreen window of game content type, so it does not inhibit scanout
+        // on an idle desktop, and the identity check inside appliesClientCTMInShader() means it
+        // does nothing at all unless a client is actually holding a matrix.
         //
         // Only in auto mode. render:direct_scanout = enable means the user has asked for scanout
         // to win, and there the scanned-out surface simply does not get the colour shift;
@@ -2577,44 +2589,33 @@ bool CMonitor::doesNoShaderCM() {
     return m_noShaderCTM;
 }
 
+// SDR outputs included, which is a change: this used to answer "no" for anything but an HDR
+// output. The stated reason was that the connector's CTM is only mildly wrong on an SDR output,
+// where the encoding is gamma 2.2 rather than PQ. That reason quantified a per-channel gain
+// hyprsunset stopped emitting in its Bradford rewrite. What it emits now is built in linear light,
+// and landing a linear-light matrix on gamma-2.2 code values overshoots badly: a 4000 K matrix
+// whose white is (1, 0.660, 0.379) in light arrives as (1, 0.401, 0.118), roughly 2650 K at 71% of
+// the intended luminance. Two outputs in different encodings also cannot agree with each other,
+// which is the visible symptom. The SDR route was the worse of the two, not the safer one.
+//
+// Answering yes obliges CHyprOpenGLImpl::end() to make a colour management pass exist, because on
+// a plain SDR output none otherwise would: the work buffer already carries the monitor's own image
+// description and end() blits it straight out. handleFullscreenSettings() sets the connector to
+// identity on the strength of this answer, so a missing pass does not tint slightly wrong - it
+// turns night light off. See Render::GL::chooseFinalBlit().
 bool CMonitor::appliesClientCTMInShader() {
     static auto PENABLECM = CConfigValue<Config::INTEGER>("render:cm_enabled");
 
     // m_ctm is only ever written by setCTM(), whose only caller is hyprland-ctm-control-v1, so a
-    // non-identity value here is by construction a client's. Identity is left on the KMS route:
-    // it is a no-op there and costs a shader variant here.
-    if (m_ctm == Mat3x3::identity())
-        return false;
-
-    // No colour management shader runs at all, so there is nowhere else to apply it.
-    if (!*PENABLECM || !g_pHyprOpenGL->cmSupported())
-        return false;
-
-    // m_noShaderCTM is a different mechanism despite the name: it puts a *primaries conversion*
-    // on the connector's CTM (optionally premultiplied by the client's, per
-    // render:non_shader_cm_interop) and disables the CM shader so direct scanout survives. While
-    // it is active the connector owns the matrix and the shader is not running.
-    if (m_noShaderCTM)
-        return false;
-
-    // Deliberately restricted to HDR outputs. The KMS CTM multiplies encoded values whatever the
-    // encoding is, so this is wrong on SDR too - but only mildly and uniformly there: gamma 2.2
-    // turns an intended 0.70 gain into a constant 0.652, against 0.44 falling to 0.21 across the
-    // range on PQ. Correcting SDR would change the appearance of every existing hyprsunset setup
-    // at the same temperature, so it is held for its own change. See SESSION-C-PROTOCOL section 4.
-    if (!inHDR())
-        return false;
-
-    // With an ICC profile the conversion is a 3D LUT and the shader takes the USE_ICC branch,
-    // which has no linear-light stage to apply a matrix in.
-    if (m_imageDescription->value().icc.present)
-        return false;
-
-    // Finally, the final monitor colour management pass has to actually run. When the work
-    // buffer already carries the monitor's own image description, endRender() blits it straight
-    // out with renderTexturePrimitive() and no shader is involved - so the connector must keep
-    // the matrix or it would be lost entirely.
-    return workBufferImageDescription()->needsCM(m_imageDescription);
+    // non-identity value here is by construction a client's.
+    return Render::GL::clientCTMBelongsInShader({
+        .matrixIsIdentity = m_ctm == Mat3x3::identity(),
+        .linearSemantics  = m_ctmLinearBT709,
+        .cmEnabled        = *PENABLECM != 0,
+        .cmSupported      = g_pHyprOpenGL->cmSupported(),
+        .noShaderCM       = m_noShaderCTM,
+        .iccProfile       = m_imageDescription->value().icc.present,
+    });
 }
 
 static std::vector<uint16_t> resampleInterleavedToKms(const SVCGTTable16& t, size_t gammaSize) {
