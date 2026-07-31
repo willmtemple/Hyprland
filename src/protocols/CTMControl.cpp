@@ -183,14 +183,35 @@ void CHyprlandCTMControlProtocol::setCTM(PHLMONITOR monitor, const Mat3x3& ctm, 
 
     auto& data = m_ctmDatas.at(monitor);
 
-    data->ctmFrom     = data->ctmTo;
-    data->ctmTo       = ctm;
-    data->linearBT709 = linearBT709;
+    data->ctmFrom = data->ctmTo;
+    data->ctmTo   = ctm;
+
+    // Which route the fade runs on. A matrix's semantics travel with the matrix, and a fade
+    // holds two of them: applying the departing v3 matrix under an incoming legacy flag routes
+    // linear-light elements onto the connector's encoded bytes - on teardown to identity, that
+    // painted the whole fade with the ~2600 K code-space distortion, a hard flash of red that
+    // then faded out. Identity is route-agnostic (it is a no-op on either), so a fade with an
+    // identity endpoint takes the other endpoint's flag. Two non-identity endpoints with
+    // different provenance cannot share a route at all; that transition snaps instead of
+    // fading. It only occurs when a client generation change replaces one live matrix with
+    // another mid-session.
+    const bool FROM_IDENTITY = data->ctmFrom == Mat3x3::identity();
+    const bool TO_IDENTITY   = data->ctmTo == Mat3x3::identity();
+    const bool FROM_LINEAR   = data->linearBT709;
+
+    if (!FROM_IDENTITY && !TO_IDENTITY && FROM_LINEAR != linearBT709) {
+        data->linearBT709 = linearBT709;
+        data->progress->setValueAndWarp(1.F);
+        monitor->setCTM(ctm, linearBT709);
+        return;
+    }
+
+    data->linearBT709 = (TO_IDENTITY && !FROM_IDENTITY) ? FROM_LINEAR : linearBT709;
 
     data->progress->setValueAndWarp(0.F);
     *data->progress = 1.F;
 
-    monitor->setCTM(data->ctmFrom, linearBT709);
+    monitor->setCTM(data->ctmFrom, data->linearBT709);
 
     data->progress->setUpdateCallback([monitor = PHLMONITORREF{monitor}, this](auto) {
         if (!monitor || !m_ctmDatas.contains(monitor))
