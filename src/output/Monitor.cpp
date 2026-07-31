@@ -1797,9 +1797,27 @@ void CMonitor::scheduleDone() {
 }
 
 void CMonitor::setCTM(const Mat3x3& ctm_, bool linearBT709) {
+    // Whether the shader route owns the matrix *before* the assignment: pixels on screen carry
+    // that value's tint. Evaluated again after, because ownership can change with the value -
+    // the final step of a fade to identity leaves the shader route (identity stays on the
+    // connector), yet the screen still wears the last tinted frame.
+    const bool SHADER_OWNED_OLD = appliesClientCTMInShader();
+
     m_ctm            = ctm_;
     m_ctmLinearBT709 = linearBT709;
     m_ctmUpdated     = true;
+
+    // The connector applies its matrix at scanout, so the KMS route re-tints the whole screen
+    // on the next flip with no repaint - which is why it needs nothing here and why it animated
+    // for free. A shader matrix is baked into the rendered pixels: the moment the value moves,
+    // every pixel on screen is stale, but damage tracking only repaints what something else
+    // dirtied. Without full damage the tint arrives patchwork - regions flicker between old and
+    // new as the cursor dirties them, and nothing settles until something repaints the whole
+    // output - and each tick of the fade animation lands on whatever happens to be damaged
+    // rather than fading the screen.
+    if (SHADER_OWNED_OLD || appliesClientCTMInShader())
+        g_pHyprRenderer->damageMonitor(m_self.lock());
+
     scheduleFrame(Aquamarine::IOutput::scheduleFrameReason::AQ_SCHEDULE_NEEDS_FRAME);
 }
 
