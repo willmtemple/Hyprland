@@ -20,6 +20,10 @@ uniform float sdrSaturation;
 uniform float sdrBrightnessMultiplier;
 #endif
 
+#if USE_CLIENT_CTM
+uniform mat3 clientCTM; // hyprland-ctm-control-v1's matrix, applied in linear light. See F-13.
+#endif
+
 #if USE_MIRROR
 uniform vec4  mirrorEetfParams; // as eetfParams, but targeting the SDR range the capture uses
 uniform float mirrorSrcPeak;

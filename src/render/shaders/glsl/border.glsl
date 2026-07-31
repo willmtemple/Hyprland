@@ -34,6 +34,10 @@ vec4
               ,
               float sdrSaturation, float sdrBrightnessMultiplier
 #endif
+#if USE_CLIENT_CTM
+              ,
+              mat3 clientCTM
+#endif
 #endif
 #endif
     ) {
@@ -118,6 +122,10 @@ vec4
 #if USE_SDR_MOD
                              ,
                              sdrSaturation, sdrBrightnessMultiplier
+#endif
+#if USE_CLIENT_CTM
+                             ,
+                             clientCTM
 #endif
 #endif
     );

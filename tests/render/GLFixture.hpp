@@ -41,11 +41,14 @@ namespace Render::Test {
         std::array<float, 4> mirrorEetfParams{0.F, 1.F, 0.F, 1.F};
         // 1.0 disables gamut compression, which is what computeCMSettings() sets whenever the
         // source primaries already fit inside the destination's.
-        float                mirrorGamutKnee = 1.F;
-        int                  tonemapMode   = 1;
-        float                sdrSaturation = 1.F;
-        float                sdrBrightness = 1.F;
-        float                alpha         = 1.F;
+        float mirrorGamutKnee = 1.F;
+        int   tonemapMode     = 1;
+        float sdrSaturation   = 1.F;
+        float sdrBrightness   = 1.F;
+        float alpha           = 1.F;
+        // hyprland-ctm-control-v1's matrix, row-major as passCMUniforms() uploads it. Identity
+        // unless a test sets it, so SH_FEAT_CLIENT_CTM is a no-op by default.
+        std::array<float, 9> clientCTM{1, 0, 0, 0, 1, 0, 0, 0, 1};
     };
 
     // A headless GLES 3.0 context over surfaceless EGL, so the real shader sources can be

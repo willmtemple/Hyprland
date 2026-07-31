@@ -124,7 +124,7 @@ TEST_F(ShaderConformance, passthroughIsExact) {
 // Every feature combination the renderer can ask for must at least compile. Catches the class
 // of bug where a shader is only exercised under a rare config and breaks unnoticed.
 TEST_F(ShaderConformance, allCMVariantsCompile) {
-    static constexpr std::array<ShaderFeatureFlags, 8> VARIANTS = {
+    static constexpr std::array<ShaderFeatureFlags, 12> VARIANTS = {
         SH_FEAT_RGBA,
         SH_FEAT_RGBA | SH_FEAT_CM,
         SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP,
@@ -133,6 +133,12 @@ TEST_F(ShaderConformance, allCMVariantsCompile) {
         SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_SDR_MOD,
         SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_ROUNDING,
         SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_ROUNDING | SH_FEAT_DISCARD,
+        // The client CTM sits inside the non-ICC branch of doColorManagement's argument list,
+        // after the mirror parameters, so it is the combinations with those that can break.
+        SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_CLIENT_CTM,
+        SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_CLIENT_CTM,
+        SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_MIRROR | SH_FEAT_CLIENT_CTM,
+        SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_MIRROR | SH_FEAT_SDR_MOD | SH_FEAT_CLIENT_CTM,
     };
 
     for (const auto& FEATURES : VARIANTS) {
@@ -535,29 +541,47 @@ TEST_F(ShaderConformance, mirrorTonemapsHDRRatherThanClipping) {
     }
 }
 
+// DISABLED. These describe a gamut compression that was implemented, shipped, and then measured
+// on hardware to be worse than the clipping it replaced - see the note in CMPolicy.cpp. They are
+// kept, with corrected inputs, because they state the property a *correct* fix must have and
+// they are the harness a replacement will be judged by. Re-enable when one exists.
+//
 // F-33. The capture copy is written into an unsigned buffer, so out-of-gamut colours - which
 // reach the mirror as *negative* components, because the work buffer is extended range - cannot
 // be stored. Clipping them lands every one on the gamut hull, so two genuinely different colours
 // become the same pixel: Display P3 red and BT.2020 red both captured as (255, 0, 0) on hardware.
 //
 // The distinction has to survive, not merely the brightness.
-TEST_F(ShaderConformance, mirrorSeparatesOutOfGamutPrimaries) {
+TEST_F(ShaderConformance, DISABLED_mirrorSeparatesOutOfGamutPrimaries) {
     auto settings = hdrSurfaceToWorkBuffer(1000.F, 400.F);
     // As computeCMSettings() sets it when the source gamut is wider than the destination's.
     settings.mirrorGamutKnee = 0.95F;
 
-    // Three reds of the *same* hue family at the same source code value. The source is BT.2020,
-    // so these are BT.709, Display P3 and BT.2020 red re-expressed in BT.2020 - which means all
-    // three are storable at the source and only the two wider ones leave BT.709 downstream.
-    const float               LEVEL  = sc<float>(pqFromNits(203.0));
-    const std::vector<SPixel> INPUTS = {
-        // BT.709 red in BT.2020, scaled to the same channel level.
-        {.r = LEVEL * 0.6274F, .g = LEVEL * 0.0691F, .b = LEVEL * 0.0164F, .a = 1.F},
-        // Display P3 red in BT.2020.
-        {.r = LEVEL * 0.8225F, .g = LEVEL * 0.0332F, .b = LEVEL * 0.0171F, .a = 1.F},
-        // BT.2020 red itself.
-        {.r = LEVEL, .g = 0.F, .b = 0.F, .a = 1.F},
+    // Three reds at *identical luminance*, so the only thing separating them is chromaticity.
+    //
+    // Each channel is converted from its own luminance in nits. Scaling a PQ *code* by a linear
+    // coefficient - which this test did originally - is meaningless: PQ is steeply non-linear,
+    // so code x 0.6274 is 22 nits rather than the 127 intended. That version fed three arbitrary
+    // dim colours, watched them come out different, and passed, having tested nothing.
+    //
+    // Vectors are the red primary of each space re-expressed in BT.2020 and divided by its
+    // luminance there (BT.2020 coefficients 0.2627, 0.6780, 0.0593), so multiplying by a target
+    // luminance gives equal-luminance triples:
+    //   BT.709  red -> (2.9505, 0.3250, 0.0771)
+    //   P3      red -> (3.4329, 0.1386, 0.0714)
+    //   BT.2020 red -> (3.8066, 0.0000, 0.0000)
+    constexpr double                         TARGET_NITS    = 50.0;
+    const std::vector<std::array<double, 3>> UNIT_LUMINANCE = {
+        {2.9505, 0.3250, 0.0771},
+        {3.4329, 0.1386, 0.0714},
+        {3.8066, 0.0000, 0.0000},
     };
+
+    std::vector<SPixel> INPUTS;
+    for (const auto& U : UNIT_LUMINANCE) {
+        INPUTS.push_back(
+            {.r = sc<float>(pqFromNits(U[0] * TARGET_NITS)), .g = sc<float>(pqFromNits(U[1] * TARGET_NITS)), .b = sc<float>(pqFromNits(U[2] * TARGET_NITS)), .a = 1.F});
+    }
 
     run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_MIRROR, settings, INPUTS);
     const auto MIRROR = lastMirror();
@@ -590,14 +614,17 @@ TEST_F(ShaderConformance, mirrorSeparatesOutOfGamutPrimaries) {
 // Without this gate the fix is worse than the bug. Measured on the reference implementation, a
 // knee of 0.95 applied unconditionally captures an ordinary BT.709 red as (253, 16, 16) rather
 // than (255, 0, 0) - in every screenshot, whether or not any wide-gamut content is on screen.
-TEST_F(ShaderConformance, mirrorLeavesInGamutContentAloneWhenCompressionIsOff) {
+TEST_F(ShaderConformance, DISABLED_mirrorLeavesInGamutContentAloneWhenCompressionIsOff) {
     auto settings            = hdrSurfaceToWorkBuffer(1000.F, 400.F);
     settings.mirrorGamutKnee = 1.F;
 
+    // Pure primaries and neutral white. These are already channel-wise PQ codes for a single
+    // luminance, so no linear scaling is involved and they are valid as written.
     const float               LEVEL  = sc<float>(pqFromNits(203.0));
+    const float               BLACK  = sc<float>(pqFromNits(0.0));
     const std::vector<SPixel> INPUTS = {
-        {.r = LEVEL, .g = 0.F, .b = 0.F, .a = 1.F},
-        {.r = 0.F, .g = LEVEL, .b = 0.F, .a = 1.F},
+        {.r = LEVEL, .g = BLACK, .b = BLACK, .a = 1.F},
+        {.r = BLACK, .g = LEVEL, .b = BLACK, .a = 1.F},
         {.r = LEVEL, .g = LEVEL, .b = LEVEL, .a = 1.F},
     };
 
@@ -623,4 +650,183 @@ TEST_F(ShaderConformance, mirrorLeavesInGamutContentAloneWhenCompressionIsOff) {
     EXPECT_NEAR(WITH_KNEE_ON[2].r, WITH_KNEE_OFF[2].r, 1e-4F) << "neutral white was altered by gamut compression";
     EXPECT_NEAR(WITH_KNEE_ON[2].g, WITH_KNEE_OFF[2].g, 1e-4F) << "neutral white was altered by gamut compression";
     EXPECT_NEAR(WITH_KNEE_ON[2].b, WITH_KNEE_OFF[2].b, 1e-4F) << "neutral white was altered by gamut compression";
+}
+
+// The gamut compression's first version divided by zero on anything darker than the capture
+// range's black floor: the achromatic anchor clamped onto the cube corner, the reach to the
+// boundary went to exactly zero, and 1.0/0.0 -> Inf -> Inf/(Inf + headroom) -> NaN. Shadows
+// came back as NaN or crushed to black on real hardware.
+//
+// The original tests missed it entirely because every input they used was bright. Darkness is
+// the interesting end here, so it gets its own case.
+TEST_F(ShaderConformance, mirrorHandlesShadowsWithoutCollapsingOrProducingNaN) {
+    auto settings            = hdrSurfaceToWorkBuffer(1000.F, 400.F);
+    settings.mirrorGamutKnee = 0.95F;
+
+    // Spanning the capture range's floor: below it, on it, and just above.
+    const std::vector<double> NITS = {0.0, 0.05, 0.1, 0.2, 0.5, 1.0, 4.0, 20.0};
+
+    std::vector<SPixel>       inputs;
+    for (const double N : NITS) {
+        // Off-neutral so the chroma path is exercised rather than the achromatic short-circuit,
+        // with each channel converted from its own luminance. Scaling the PQ code instead would
+        // tilt the colour by an amount that varies with brightness.
+        inputs.push_back({.r = sc<float>(pqFromNits(N)), .g = sc<float>(pqFromNits(N * 0.85)), .b = sc<float>(pqFromNits(N * 1.1)), .a = 1.F});
+    }
+
+    run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_MIRROR, settings, inputs);
+    const auto MIRROR = lastMirror();
+    ASSERT_EQ(MIRROR.size(), inputs.size());
+
+    for (size_t i = 0; i < MIRROR.size(); ++i) {
+        EXPECT_FALSE(std::isnan(MIRROR[i].r) || std::isnan(MIRROR[i].g) || std::isnan(MIRROR[i].b)) << NITS[i] << " nit produced NaN in the capture";
+        EXPECT_GE(MIRROR[i].r, -1e-4F) << NITS[i] << " nit went negative";
+        EXPECT_LE(MIRROR[i].r, 1.001F) << NITS[i] << " nit overflowed";
+    }
+
+    // Shadow detail above the floor must survive. Collapsing everything dark onto black is
+    // precisely the failure being guarded against, so require the top of this range to be
+    // separable from the bottom.
+    EXPECT_GT(MIRROR.back().g, MIRROR.front().g + 1.F / 255.F) << "the shadow range collapsed to a single value";
+}
+
+// F-13. A colour matrix applied to PQ code values is not a colour transform.
+//
+// hyprland-ctm-control-v1's matrix used to be pushed to the connector's KMS CTM property, which
+// multiplies the *encoded* scanout signal - Hyprland never programs a DEGAMMA_LUT. PQ is a
+// ~100 dB curve, so the same matrix means a different thing at every brightness: an intended
+// 0.70 blue gain delivers 44% of it at 5 nits and 21% at 400.
+//
+// The decisive property is exactly that difference. Applying the matrix in linear light and
+// then encoding must give the intended fraction of the light at every level, and must differ
+// measurably from encoding first and applying the matrix afterwards. Asserting only "the blue
+// went down" would pass under either.
+TEST_F(ShaderConformance, clientCTMIsAppliedInLinearLight) {
+    // A PQ source straight to a PQ output, which is what the final monitor pass does on an HDR
+    // monitor once the work buffer has been converted. No tone mapping and no primaries change,
+    // so the matrix is the only thing acting on the colour.
+    auto settings               = SShaderInvocation{};
+    settings.sourceTF           = TF_PQ;
+    settings.targetTF           = TF_PQ;
+    settings.srcTFRange         = {0.005F, 10000.F};
+    settings.dstTFRange         = {0.005F, 10000.F};
+    settings.convertMatrix      = IDENTITY_MATRIX;
+    settings.targetPrimariesXYZ = BT709_TO_XYZ;
+
+    // A blue gain, as a night-light matrix is. Diagonal so each channel can be read on its own.
+    constexpr float GAIN = 0.70F;
+    settings.clientCTM   = {1.F, 0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, GAIN};
+
+    // Spanning the range over which the encoded-domain error changes by more than a factor of
+    // two, so a test that accidentally measured the wrong domain cannot fit both ends.
+    const std::vector<double> NITS = {5.0, 50.0, 203.0, 400.0, 1000.0};
+
+    // Built per channel from real luminances via pqFromNits. Scaling a PQ *code* by a linear
+    // coefficient is meaningless - PQ is steeply non-linear - and doing it is what invalidated
+    // an earlier suite here; see SURPRISES.md B1.
+    std::vector<SPixel> inputs;
+    for (const double N : NITS) {
+        const float CODE = sc<float>(pqFromNits(N));
+        inputs.push_back({.r = CODE, .g = CODE, .b = CODE, .a = 1.F});
+    }
+
+    const auto OUT = run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_CLIENT_CTM, settings, inputs);
+    ASSERT_EQ(OUT.size(), inputs.size());
+
+    for (size_t i = 0; i < NITS.size(); ++i) {
+        const double MEASURED = pqToNits(OUT[i].b);
+
+        // What applying the matrix in linear light means: the gain lands on the light itself, so
+        // the result is the same fraction of the input luminance at every level.
+        const double IN_LINEAR_LIGHT = GAIN * NITS[i];
+
+        // What the KMS route did: the gain lands on the PQ code, and the light that code stands
+        // for is a long way below the intended one. 3.5 -> 1.55 nits at 5, 280 -> 59.4 at 400.
+        const double IN_ENCODED_DOMAIN = pqToNits(GAIN * pqFromNits(NITS[i]));
+
+        // 1.5% covers the fp32 round trip through the PQ encode and decode.
+        EXPECT_NEAR(MEASURED, IN_LINEAR_LIGHT, IN_LINEAR_LIGHT * 0.015)
+            << NITS[i] << " nit: the matrix did not land on linear light (got " << MEASURED << " nit, wanted " << IN_LINEAR_LIGHT << ")";
+
+        // And the two answers must actually be far apart at every level tested, otherwise the
+        // check above proves nothing about which domain the matrix was applied in.
+        EXPECT_GT(IN_LINEAR_LIGHT, IN_ENCODED_DOMAIN * 1.5) << NITS[i] << " nit: the two domains are too close here for this input to discriminate between them";
+
+        // Stated the other way round, against the measurement rather than the arithmetic: the
+        // result must be nowhere near what applying the matrix to the encoded value would give.
+        EXPECT_GT(MEASURED, IN_ENCODED_DOMAIN * 1.5) << NITS[i] << " nit: the matrix appears to have been applied to the PQ code value, not to the light";
+    }
+
+    // The untouched channels must come back exactly as they went in. A matrix that dimmed
+    // everything would satisfy the blue checks above.
+    for (size_t i = 0; i < NITS.size(); ++i) {
+        EXPECT_NEAR(pqToNits(OUT[i].r), NITS[i], NITS[i] * 0.015) << NITS[i] << " nit: red was altered by a matrix with a unit red row";
+        EXPECT_NEAR(pqToNits(OUT[i].g), NITS[i], NITS[i] * 0.015) << NITS[i] << " nit: green was altered by a matrix with a unit green row";
+    }
+
+    // An identity matrix must be an exact no-op: the variant compiled with the feature on must
+    // agree with the variant compiled without it, to the bit. This is what makes it safe to
+    // leave the uniform at identity rather than special-casing it.
+    settings.clientCTM      = IDENTITY_MATRIX;
+    const auto WITH_FEATURE = run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_CLIENT_CTM, settings, inputs);
+    const auto WITHOUT      = run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM, settings, inputs);
+    ASSERT_EQ(WITH_FEATURE.size(), WITHOUT.size());
+
+    for (size_t i = 0; i < WITHOUT.size(); ++i) {
+        EXPECT_FLOAT_EQ(WITH_FEATURE[i].r, WITHOUT[i].r) << "identity matrix altered red at " << NITS[i] << " nit";
+        EXPECT_FLOAT_EQ(WITH_FEATURE[i].g, WITHOUT[i].g) << "identity matrix altered green at " << NITS[i] << " nit";
+        EXPECT_FLOAT_EQ(WITH_FEATURE[i].b, WITHOUT[i].b) << "identity matrix altered blue at " << NITS[i] << " nit";
+    }
+}
+
+// The client CTM must not reach the capture copy.
+//
+// This is the placement decision, and it is the kind that regresses silently. The KMS CTM was
+// applied at scanout, downstream of the mirror framebuffer, so night-light tint has never
+// appeared in a screenshot, a screen share or a mirrored second monitor. Moving the matrix into
+// the shader puts it upstream of everything, and applying it before the mirror attachment is
+// taken would start baking the tint into every capture - a behaviour change nobody asked for,
+// visible only to whoever next looks at a screenshot.
+//
+// So: a strong matrix must move the display output and leave the capture untouched.
+TEST_F(ShaderConformance, clientCTMDoesNotReachTheMirrorCopy) {
+    auto settings = hdrSurfaceToWorkBuffer(1000.F, 1000.F);
+
+    // Per channel from real luminances, not a scaled PQ code. See SURPRISES.md B1.
+    const std::vector<double> NITS = {5.0, 50.0, 203.0};
+
+    std::vector<SPixel>       inputs;
+    for (const double N : NITS) {
+        const float CODE = sc<float>(pqFromNits(N));
+        inputs.push_back({.r = CODE, .g = CODE, .b = CODE, .a = 1.F});
+    }
+
+    constexpr auto FEATURES = SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_MIRROR | SH_FEAT_CLIENT_CTM;
+
+    settings.clientCTM        = IDENTITY_MATRIX;
+    const auto NEUTRAL_OUT    = run(SH_FRAG_SURFACE, FEATURES, settings, inputs);
+    const auto NEUTRAL_MIRROR = lastMirror();
+
+    // A gain far too large to be lost in rounding, on two channels, so no plausible tolerance
+    // could hide it in the capture.
+    settings.clientCTM       = {0.5F, 0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 0.4F};
+    const auto TINTED_OUT    = run(SH_FRAG_SURFACE, FEATURES, settings, inputs);
+    const auto TINTED_MIRROR = lastMirror();
+
+    ASSERT_EQ(NEUTRAL_MIRROR.size(), inputs.size());
+    ASSERT_EQ(TINTED_MIRROR.size(), inputs.size());
+
+    // The guard: if the matrix did nothing at all, the capture would be trivially unchanged and
+    // the assertions below would pass while proving nothing.
+    for (size_t i = 0; i < NITS.size(); ++i) {
+        EXPECT_LT(TINTED_OUT[i].r, NEUTRAL_OUT[i].r * 0.9F) << NITS[i] << " nit: the matrix never reached the display output, so this test cannot discriminate";
+        EXPECT_LT(TINTED_OUT[i].b, NEUTRAL_OUT[i].b * 0.9F) << NITS[i] << " nit: the matrix never reached the display output, so this test cannot discriminate";
+    }
+
+    // The property: the capture is byte-for-byte what it was without the matrix.
+    for (size_t i = 0; i < NITS.size(); ++i) {
+        EXPECT_FLOAT_EQ(TINTED_MIRROR[i].r, NEUTRAL_MIRROR[i].r) << NITS[i] << " nit: the client CTM leaked into the capture's red channel";
+        EXPECT_FLOAT_EQ(TINTED_MIRROR[i].g, NEUTRAL_MIRROR[i].g) << NITS[i] << " nit: the client CTM leaked into the capture's green channel";
+        EXPECT_FLOAT_EQ(TINTED_MIRROR[i].b, NEUTRAL_MIRROR[i].b) << NITS[i] << " nit: the client CTM leaked into the capture's blue channel";
+    }
 }

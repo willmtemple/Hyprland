@@ -140,13 +140,14 @@ void CShader::getUniformLocations() {
     m_uniformLocations[SHADER_EETF_PARAMS]          = getUniform("eetfParams");
     m_uniformLocations[SHADER_MIRROR_EETF_PARAMS]   = getUniform("mirrorEetfParams");
     m_uniformLocations[SHADER_MIRROR_SRC_PEAK]      = getUniform("mirrorSrcPeak");
-    m_uniformLocations[SHADER_MIRROR_GAMUT_KNEE]   = getUniform("mirrorGamutKnee");
+    m_uniformLocations[SHADER_MIRROR_GAMUT_KNEE]    = getUniform("mirrorGamutKnee");
     m_uniformLocations[SHADER_SRC_REF_LUMINANCE]    = getUniform("srcRefLuminance");
     m_uniformLocations[SHADER_DST_MAX_LUMINANCE]    = getUniform("dstMaxLuminance");
     m_uniformLocations[SHADER_DST_REF_LUMINANCE]    = getUniform("dstRefLuminance");
     m_uniformLocations[SHADER_SDR_SATURATION]       = getUniform("sdrSaturation");
     m_uniformLocations[SHADER_SDR_BRIGHTNESS]       = getUniform("sdrBrightnessMultiplier");
     m_uniformLocations[SHADER_CONVERT_MATRIX]       = getUniform("convertMatrix");
+    m_uniformLocations[SHADER_CLIENT_CTM]           = getUniform("clientCTM");
     m_uniformLocations[SHADER_LUT_3D]               = getUniform("iccLut3D");
     m_uniformLocations[SHADER_LUT_SIZE]             = getUniform("iccLutSize");
     m_uniformLocations[SHADER_TONEMAP_MODE]         = getUniform("tonemapMode");

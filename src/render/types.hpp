@@ -133,14 +133,24 @@ namespace Render {
         // The same, for the screen capture copy: source black and peak, then the SDR range the
         // copy is encoded in. Separate because the capture always targets SDR, whatever the
         // display is doing.
-        float                mirrorSrcPeak           = 80.F;
-        std::array<float, 4> mirrorEetfParams        = {0.F, 1.F, 0.F, 1.F};
+        float                mirrorSrcPeak    = 80.F;
+        std::array<float, 4> mirrorEetfParams = {0.F, 1.F, 0.F, 1.F};
         // Where gamut compression starts for the capture copy, as a fraction of the distance to
         // the gamut boundary. 1.0 disables it, which is the case whenever the source primaries
         // already fit inside the destination's and nothing can fall outside.
-        float                mirrorGamutKnee         = 1.F;
-        bool                 needsSDRmod             = false;
-        float                sdrSaturation           = 1.0;
-        float                sdrBrightnessMultiplier = 1.0;
+        float mirrorGamutKnee         = 1.F;
+        bool  needsSDRmod             = false;
+        float sdrSaturation           = 1.0;
+        float sdrBrightnessMultiplier = 1.0;
+
+        // hyprland-ctm-control-v1's matrix, to be applied in linear light by the shader instead
+        // of by the connector's KMS CTM property - see F-13 and CMonitor::appliesClientCTMInShader.
+        //
+        // Not filled in by computeCMSettings(): unlike everything above it, this does not follow
+        // from the source and destination image descriptions, and getCMSettings() caches its
+        // results keyed on those alone. It is set at the final monitor CM pass, on the returned
+        // copy, so a client changing its matrix cannot be served a stale cache entry.
+        bool                                 needsClientCTM = false;
+        std::array<std::array<double, 3>, 3> clientCTM      = {{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
     };
 }

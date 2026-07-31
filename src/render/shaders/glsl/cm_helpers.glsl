@@ -236,6 +236,10 @@ vec4
                        ,
                        float mirrorSrcPeak, vec4 mirrorEetfParams, float mirrorGamutKnee
 #endif
+#if USE_CLIENT_CTM
+                       ,
+                       mat3 clientCTM
+#endif
 #endif
     ) {
     float sourceAlpha = pixColor.a;
@@ -299,6 +303,26 @@ vec4
 #if USE_SDR_MOD
     pixColor = saturate(pixColor, dstxyz, sdrSaturation);
     pixColor.rgb *= sdrBrightnessMultiplier;
+#endif
+
+#if USE_CLIENT_CTM
+    // hyprland-ctm-control-v1's matrix - night light and similar - applied here rather than
+    // pushed to the connector's KMS CTM property.
+    //
+    // The KMS property multiplies the *encoded* scanout signal, and Hyprland never programs a
+    // DEGAMMA_LUT, so on a PQ output the matrix lands on PQ code values. That is not a colour
+    // transform: an intended 0.70 blue gain delivers 44% of it at 5 nits and 21% at 400, an
+    // error that worsens with brightness. Here the light is already linear, so it is. See F-13.
+    //
+    // Deliberately *after* the mirror copy taken above. The KMS CTM is applied at scanout,
+    // downstream of the mirror framebuffer, so it has never appeared in screenshots, screen
+    // shares or a mirrored second monitor. Moving it in front of that copy would silently start
+    // baking night-light tint into every capture, which is a behaviour change nobody asked for.
+    //
+    // pixColor is unpremultiplied linear light in the destination primaries here, carried in
+    // nits. A matrix is a linear operator, so the nit scaling passes straight through it and the
+    // result is the same as applying it to a 0-1 normalised triple.
+    pixColor.rgb = clientCTM * pixColor.rgb;
 #endif
 
     pixColor.a = finalAlpha;

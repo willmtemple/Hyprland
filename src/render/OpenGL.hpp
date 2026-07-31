@@ -296,6 +296,13 @@ namespace Render::GL {
 
         eEGLContextVersion m_eglContextVersion = EGL_CONTEXT_GLES_3_2;
 
+        // Whether the colour management shaders were built. Read outside the renderer by
+        // CMonitor::appliesClientCTMInShader(), which has to know whether a CM pass exists at all
+        // before it can hand the client CTM to it.
+        bool cmSupported() const {
+            return m_cmSupported;
+        }
+
         enum eCachedCapStatus : uint8_t {
             CAP_STATUS_BLEND = 0,
             CAP_STATUS_SCISSOR_TEST,

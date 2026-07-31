@@ -91,10 +91,11 @@ std::string CShaderLoader::getDefines(ShaderFeatureFlags features) {
         {"USE_BLUR_ALPHA_MASK", SH_FEAT_BLUR_ALPHA_MASK},
         {"USE_BLUR_MATTE", SH_FEAT_BLUR_MATTE},
         {"USE_ALT_TONEMAP", SH_FEAT_ALT_TONEMAP},
+        {"USE_CLIENT_CTM", SH_FEAT_CLIENT_CTM},
     });
 
     std::string           res;
-    res.reserve(309);
+    res.reserve(334);
     for (const auto& [name, flag] : defines) {
         std::format_to(std::back_inserter(res), "#define {} {}\n", name, (features & flag) != 0 ? '1' : '0');
     }
@@ -160,7 +161,9 @@ std::string CShaderLoader::process(const std::string& filename, const std::map<s
 std::string CShaderLoader::getVariantSource(ePreparedFragmentShader frag, ShaderFeatureFlags features) {
     static const auto PCM = CConfigValue<Config::INTEGER>("render:cm_enabled");
     if (!*PCM)
-        features &= ~(SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_ALT_TONEMAP | SH_FEAT_SDR_MOD);
+        // SH_FEAT_CLIENT_CTM lives inside the colour management block, so it has to go with it;
+        // with render:cm_enabled off the matrix stays on the KMS route.
+        features &= ~(SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_ALT_TONEMAP | SH_FEAT_SDR_MOD | SH_FEAT_CLIENT_CTM);
 
     if (!m_fragVariants[frag].contains(features)) {
         ASSERT(m_fragFiles[frag].length());

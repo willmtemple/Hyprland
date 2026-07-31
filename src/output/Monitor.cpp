@@ -2044,6 +2044,20 @@ uint16_t CMonitor::isDSBlocked(bool full) {
             if (!full)
                 return reasons;
         }
+
+        // A client's colour matrix is applied by the colour management shader on this monitor
+        // (F-13: the connector's CTM multiplies encoded PQ, which is not a colour transform), and
+        // a scanned-out buffer never reaches that shader. Compositing is the only way to honour
+        // it, so inhibit scanout while one is active.
+        //
+        // Only in auto mode. render:direct_scanout = enable means the user has asked for scanout
+        // to win, and there the scanned-out surface simply does not get the colour shift;
+        // = disable has already set DS_BLOCK_USER above and the question does not arise.
+        if (appliesClientCTMInShader()) {
+            reasons |= DS_BLOCK_CTM;
+            if (!full)
+                return reasons;
+        }
     }
 
     if (!m_mirrors.empty() || isMirror()) {
@@ -2561,6 +2575,46 @@ bool CMonitor::canNoShaderCM(bool forDSmode) {
 
 bool CMonitor::doesNoShaderCM() {
     return m_noShaderCTM;
+}
+
+bool CMonitor::appliesClientCTMInShader() {
+    static auto PENABLECM = CConfigValue<Config::INTEGER>("render:cm_enabled");
+
+    // m_ctm is only ever written by setCTM(), whose only caller is hyprland-ctm-control-v1, so a
+    // non-identity value here is by construction a client's. Identity is left on the KMS route:
+    // it is a no-op there and costs a shader variant here.
+    if (m_ctm == Mat3x3::identity())
+        return false;
+
+    // No colour management shader runs at all, so there is nowhere else to apply it.
+    if (!*PENABLECM || !g_pHyprOpenGL->cmSupported())
+        return false;
+
+    // m_noShaderCTM is a different mechanism despite the name: it puts a *primaries conversion*
+    // on the connector's CTM (optionally premultiplied by the client's, per
+    // render:non_shader_cm_interop) and disables the CM shader so direct scanout survives. While
+    // it is active the connector owns the matrix and the shader is not running.
+    if (m_noShaderCTM)
+        return false;
+
+    // Deliberately restricted to HDR outputs. The KMS CTM multiplies encoded values whatever the
+    // encoding is, so this is wrong on SDR too - but only mildly and uniformly there: gamma 2.2
+    // turns an intended 0.70 gain into a constant 0.652, against 0.44 falling to 0.21 across the
+    // range on PQ. Correcting SDR would change the appearance of every existing hyprsunset setup
+    // at the same temperature, so it is held for its own change. See SESSION-C-PROTOCOL section 4.
+    if (!inHDR())
+        return false;
+
+    // With an ICC profile the conversion is a 3D LUT and the shader takes the USE_ICC branch,
+    // which has no linear-light stage to apply a matrix in.
+    if (m_imageDescription->value().icc.present)
+        return false;
+
+    // Finally, the final monitor colour management pass has to actually run. When the work
+    // buffer already carries the monitor's own image description, endRender() blits it straight
+    // out with renderTexturePrimitive() and no shader is involved - so the connector must keep
+    // the matrix or it would be lost entirely.
+    return workBufferImageDescription()->needsCM(m_imageDescription);
 }
 
 static std::vector<uint16_t> resampleInterleavedToKms(const SVCGTTable16& t, size_t gammaSize) {

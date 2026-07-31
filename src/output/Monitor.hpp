@@ -212,6 +212,7 @@ namespace Monitor {
             DS_BLOCK_DMA       = (1 << 10),
             DS_BLOCK_FAILED    = (1 << 11),
             DS_BLOCK_CM        = (1 << 12),
+            DS_BLOCK_CTM       = (1 << 13),
 
             DS_CHECKS_COUNT = 14,
         };
@@ -362,6 +363,9 @@ namespace Monitor {
         /// Can do CM without shader (forDSmode ? check output image description : check workbuffer image description)
         bool                                                               canNoShaderCM(bool forDSmode = false);
         bool                                                               doesNoShaderCM();
+        /// Whether a client's hyprland-ctm-control-v1 matrix is applied by the colour management
+        /// shader on this monitor rather than by the connector's KMS CTM property. See F-13.
+        bool                                                               appliesClientCTMInShader();
 
         bool                                                               m_enabled             = false;
         bool                                                               m_renderingInitPassed = false;

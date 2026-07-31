@@ -1172,6 +1172,19 @@ void CHyprOpenGLImpl::passCMUniforms(WP<CShader> shader, const NColorManagement:
             mat[0][2], mat[1][2], mat[2][2], //
         };
         shader->setUniformMatrix3fv(SHADER_TARGET_PRIMARIES_XYZ, 1, false, glTargetPrimariesXYZ);
+
+        if (settings.needsClientCTM) {
+            // Not cached alongside the primaries conversion above: that one is a function of the
+            // two image description ids the cache is keyed on, this one changes whenever a client
+            // moves its matrix.
+            const auto&                  ctm         = settings.clientCTM;
+            const std::array<GLfloat, 9> glClientCTM = {
+                sc<GLfloat>(ctm[0][0]), sc<GLfloat>(ctm[1][0]), sc<GLfloat>(ctm[2][0]), //
+                sc<GLfloat>(ctm[0][1]), sc<GLfloat>(ctm[1][1]), sc<GLfloat>(ctm[2][1]), //
+                sc<GLfloat>(ctm[0][2]), sc<GLfloat>(ctm[1][2]), sc<GLfloat>(ctm[2][2]), //
+            };
+            shader->setUniformMatrix3fv(SHADER_CLIENT_CTM, 1, false, glClientCTM);
+        }
     } else {
         // TODO: this sucks
         GLCALL(glActiveTexture(GL_TEXTURE8));
@@ -1370,9 +1383,8 @@ WP<CShader> CHyprOpenGLImpl::renderToFBInternal(SP<ITexture> tex, const STexture
         shaderFeatures |= SH_FEAT_ROUNDING;
 
     if (!skipCM) {
-        const auto settings =
-            g_pHyprRenderer->getCMSettings(SOURCE_IMAGE_DESCRIPTION, TARGET_IMAGE_DESCRIPTION, surface.valid() ? surface.lock() : nullptr, true,
-                                           g_pHyprRenderer->m_renderData.pMonitor->m_sdrMinLuminance, g_pHyprRenderer->m_renderData.pMonitor->m_sdrMaxLuminance, true);
+        auto settings = g_pHyprRenderer->getCMSettings(SOURCE_IMAGE_DESCRIPTION, TARGET_IMAGE_DESCRIPTION, surface.valid() ? surface.lock() : nullptr, true,
+                                                       g_pHyprRenderer->m_renderData.pMonitor->m_sdrMinLuminance, g_pHyprRenderer->m_renderData.pMonitor->m_sdrMaxLuminance, true);
 
         shaderFeatures |= SH_FEAT_CM;
 
@@ -1387,6 +1399,26 @@ WP<CShader> CHyprOpenGLImpl::renderToFBInternal(SP<ITexture> tex, const STexture
 
             if (!data.finalMonitorCM && settings.needsSDRmod)
                 shaderFeatures |= SH_FEAT_SDR_MOD;
+
+            // Only on the final monitor pass. A client's matrix is a property of the whole
+            // output, so applying it while compositing individual surfaces into the work buffer
+            // would apply it once per surface.
+            //
+            // Set here rather than in computeCMSettings() because getCMSettings() caches on the
+            // source and destination image description ids alone; a matrix that a client can
+            // change at any time must not be able to end up in that cache.
+            if (data.finalMonitorCM && g_pHyprRenderer->m_renderData.pMonitor->appliesClientCTMInShader()) {
+                const auto& CTM = g_pHyprRenderer->m_renderData.pMonitor->m_ctm.getMatrix();
+
+                settings.needsClientCTM = true;
+                settings.clientCTM      = {{
+                    {CTM[0], CTM[1], CTM[2]},
+                    {CTM[3], CTM[4], CTM[5]},
+                    {CTM[6], CTM[7], CTM[8]},
+                }};
+
+                shaderFeatures |= SH_FEAT_CLIENT_CTM;
+            }
         }
 
         if (!shader)

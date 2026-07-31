@@ -67,6 +67,10 @@ void main() {
                   ,
                   mirrorSrcPeak, mirrorEetfParams, mirrorGamutKnee
 #endif
+#if USE_CLIENT_CTM
+                  ,
+                  clientCTM
+#endif
 #endif
 #endif
         );

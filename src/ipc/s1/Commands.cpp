@@ -147,12 +147,12 @@ std::string CCommandFormatter::getSolitaryBlockedReason(PHLMONITOR m, eHyprCtlOu
 
 const std::array<const char*, Monitor::CMonitor::DS_CHECKS_COUNT> DS_REASONS_JSON = {
     "\"UNKNOWN\"",   "\"USER\"",    "\"WINDOWED\"",  "\"CONTENT\"", "\"MIRROR\"", "\"RECORD\"", "\"SW\"",
-    "\"CANDIDATE\"", "\"SURFACE\"", "\"TRANSFORM\"", "\"DMA\"",     "\"FAILED\"", "\"CM\"",
+    "\"CANDIDATE\"", "\"SURFACE\"", "\"TRANSFORM\"", "\"DMA\"",     "\"FAILED\"", "\"CM\"",     "\"CTM\"",
 };
 
 const std::array<const char*, Monitor::CMonitor::DS_CHECKS_COUNT> DS_REASONS_TEXT = {
     "unknown reason",    "user settings",   "windowed mode",           "content type",   "monitor mirrors",   "screen record/screenshot", "software renders/cursors",
-    "missing candidate", "invalid surface", "surface transformations", "invalid buffer", "activation failed", "color management",
+    "missing candidate", "invalid surface", "surface transformations", "invalid buffer", "activation failed", "color management",         "client color matrix",
 };
 
 std::string CCommandFormatter::getDSBlockedReason(PHLMONITOR m, eHyprCtlOutputFormat format) {
@@ -566,6 +566,13 @@ static std::string cmMonitorData(PHLMONITOR m, eHyprCtlOutputFormat format) {
     // per render:non_shader_cm_interop).
     const bool CLIENT_CTM_SET = m->m_ctm != Mat3x3::identity();
 
+    // Which of the two routes actually carries the client's matrix. Worth printing because the
+    // two are otherwise indistinguishable here: on the shader route the connector reads identity
+    // while clientCTM still shows the matrix, which looks exactly like a matrix that was never
+    // delivered at all. "kms" means it is multiplying the encoded scanout signal, which on a PQ
+    // output is not a colour transform - see F-13.
+    const char* const CLIENT_CTM_APPLIED_IN = !CLIENT_CTM_SET ? "none" : m->appliesClientCTMInShader() ? "shader" : "kms";
+
     if (format == eHyprCtlOutputFormat::FORMAT_JSON) {
         return std::format(
             R"#({{
@@ -604,7 +611,8 @@ static std::string cmMonitorData(PHLMONITOR m, eHyprCtlOutputFormat format) {
         "fromColorManagement": {},
         "clientCTM": {},
         "clientCTMSet": {},
-        "clientCTMPending": {}
+        "clientCTMPending": {},
+        "clientCTMAppliedIn": "{}"
     }},
     "source": {}
 }},)#",
@@ -615,7 +623,7 @@ static std::string cmMonitorData(PHLMONITOR m, eHyprCtlOutputFormat format) {
             m->m_sdrMinLuminance, m->m_sdrMaxLuminance, m->minLuminance(), m->maxLuminance(), m->maxAvgLuminance(), m->m_imageDescription->id(),
             cmImageDescriptionData(m->m_imageDescription->value(), format, "    "), cmHDRMetadataData(STATE.hdrMetadata, format, "    "), cmMatrixData(STATE.ctm, format),
             cmBool(STATE.ctm == Mat3x3::identity()), cmBool(m->doesNoShaderCM()), cmMatrixData(m->m_ctm, format), cmBool(CLIENT_CTM_SET), cmBool(m->m_ctmUpdated),
-            cmSourceData(m, format, "    "));
+            CLIENT_CTM_APPLIED_IN, cmSourceData(m, format, "    "));
     }
 
     return std::format("Monitor {} (ID {}):\n"
@@ -651,6 +659,7 @@ static std::string cmMonitorData(PHLMONITOR m, eHyprCtlOutputFormat format) {
                        "\t\tclientCTM: {}\n"
                        "\t\tclientCTMSet: {}\n"
                        "\t\tclientCTMPending: {}\n"
+                       "\t\tclientCTMAppliedIn: {}\n"
                        "\tsource:\n{}"
                        "\n",
                        m->m_name, m->m_id, m->m_shortDescription, cmBool(m->m_enabled), NCMType::toString(m->m_cmType), cmBool(m->supportsWideColor()), cmBool(m->supportsHDR()),
@@ -659,7 +668,7 @@ static std::string cmMonitorData(PHLMONITOR m, eHyprCtlOutputFormat format) {
                        NTransferFunction::toString(m->m_sdrEotf), m->m_sdrBrightness, m->m_sdrSaturation, m->m_sdrMinLuminance, m->m_sdrMaxLuminance, m->minLuminance(),
                        m->maxLuminance(), m->maxAvgLuminance(), m->m_imageDescription->id(), cmImageDescriptionData(m->m_imageDescription->value(), format, "\t\t"),
                        cmHDRMetadataData(STATE.hdrMetadata, format, "\t\t"), cmMatrixData(STATE.ctm, format), cmBool(STATE.ctm == Mat3x3::identity()), cmBool(m->doesNoShaderCM()),
-                       cmMatrixData(m->m_ctm, format), cmBool(CLIENT_CTM_SET), cmBool(m->m_ctmUpdated), cmSourceData(m, format, "\t\t"));
+                       cmMatrixData(m->m_ctm, format), cmBool(CLIENT_CTM_SET), cmBool(m->m_ctmUpdated), CLIENT_CTM_APPLIED_IN, cmSourceData(m, format, "\t\t"));
 }
 
 static std::string cmRequest(eHyprCtlOutputFormat format, std::string request) {

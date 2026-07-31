@@ -2431,9 +2431,20 @@ void IHyprRenderer::handleFullscreenSettings(PHLMONITOR pMonitor) {
         }
     }
 
-    if (pMonitor->m_ctmUpdated && !pMonitor->m_noShaderCTM) {
-        pMonitor->m_ctmUpdated = false;
-        pMonitor->m_output->state->setCTM(pMonitor->m_ctm);
+    if (!pMonitor->m_noShaderCTM) {
+        // When the colour management shader applies the client's matrix, the connector has to
+        // stay neutral or it would be applied twice - once in linear light and once again on the
+        // encoded signal. See F-13 and CMonitor::appliesClientCTMInShader().
+        const Mat3x3 WANTED = pMonitor->appliesClientCTMInShader() ? Mat3x3::identity() : pMonitor->m_ctm;
+
+        // Compared against what the connector already carries as well as testing m_ctmUpdated,
+        // because which of the two routes owns the matrix can change with no client involvement
+        // at all - the monitor entering or leaving HDR is enough - and m_ctmUpdated is only ever
+        // set by the client.
+        if (pMonitor->m_ctmUpdated || WANTED != pMonitor->m_output->state->state().ctm) {
+            pMonitor->m_ctmUpdated = false;
+            pMonitor->m_output->state->setCTM(WANTED);
+        }
     }
 
     pMonitor->m_previousFSWindow = FULLSCREEN_WINDOW;
