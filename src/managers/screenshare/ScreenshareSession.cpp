@@ -25,8 +25,12 @@ CScreenshareSession::CScreenshareSession(PHLWINDOW window, wl_client* client) : 
         m_events.constraintsChanged.emit();
     });
     m_listeners.windowMonitorChanged = m_window->m_events.monitorChanged.listen([this]() {
-        m_listeners.monitorDestroyed   = monitor()->m_events.disconnect.listen([this]() { stop(); });
-        m_listeners.monitorModeChanged = monitor()->m_events.modeChanged.listen([this]() {
+        m_listeners.monitorDestroyed     = monitor()->m_events.disconnect.listen([this]() { stop(); });
+        m_listeners.monitorModeChanged   = monitor()->m_events.modeChanged.listen([this]() {
+            calculateConstraints();
+            m_events.constraintsChanged.emit();
+        });
+        m_listeners.monitorFormatChanged = monitor()->m_events.formatChanged.listen([this]() {
             calculateConstraints();
             m_events.constraintsChanged.emit();
         });
@@ -86,6 +90,12 @@ void CScreenshareSession::init() {
 
     m_listeners.monitorDestroyed   = monitor()->m_events.disconnect.listen([this]() { stop(); });
     m_listeners.monitorModeChanged = monitor()->m_events.modeChanged.listen([this]() {
+        calculateConstraints();
+        m_events.constraintsChanged.emit();
+    });
+    // The advertised formats come from the scanout format, which now moves on its own when the
+    // monitor enters or leaves HDR, with no modeset and so no modeChanged.
+    m_listeners.monitorFormatChanged = monitor()->m_events.formatChanged.listen([this]() {
         calculateConstraints();
         m_events.constraintsChanged.emit();
     });

@@ -84,6 +84,7 @@ namespace Screenshare {
         struct {
             CHyprSignalListener monitorDestroyed;
             CHyprSignalListener monitorModeChanged;
+            CHyprSignalListener monitorFormatChanged;
             CHyprSignalListener windowDestroyed;
             CHyprSignalListener windowSizeChanged;
             CHyprSignalListener windowMonitorChanged;

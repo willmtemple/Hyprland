@@ -189,6 +189,7 @@ namespace Monitor {
             CSignalT<>                disconnect;
             CSignalT<>                dpmsChanged;
             CSignalT<>                modeChanged;
+            CSignalT<>                formatChanged; // scanout format moved without a modeset, so modeChanged does not cover it
             CSignalT<Time::steady_tp> presented;
         } m_events;
 

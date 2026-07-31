@@ -2870,6 +2870,11 @@ bool CMonitor::applyPendingBitDepthChange() {
         }
     }
 
+    // Keyed on the format, not the depth: the fallback above can land on a different format at the
+    // same depth, and it is the format that consumers cached.
+    if (m_drmFormat != PREVIOUS)
+        m_events.formatChanged.emit();
+
     if (WAS_10BIT == m_enabled10bit)
         return false;
 
