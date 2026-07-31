@@ -2804,23 +2804,31 @@ bool CMonitor::needsACopyFB() {
 
 bool CMonitor::needsUnmodifiedCopy() {
     static const auto PKEEP = CConfigValue<Hyprlang::INT>("render:keep_unmodified_copy");
-    if (*PKEEP == 1)
-        return true;
 
     // Negative means auto, which is not a modification: it resolves to whatever the target
     // already is. Comparing against the old 0.2/80 constants made this unconditionally true
     // once the defaults became sentinels, so every monitor looked like it had SDR overrides.
-    const bool HAS_MODS = (m_sdrMinLuminance >= 0 && m_sdrMinLuminance != SDR_MIN_LUMINANCE) || (m_sdrMaxLuminance >= 0 && m_sdrMaxLuminance != SDR_MAX_LUMINANCE) ||
+    const bool  HAS_MODS = (m_sdrMinLuminance >= 0 && m_sdrMinLuminance != SDR_MIN_LUMINANCE) || (m_sdrMaxLuminance >= 0 && m_sdrMaxLuminance != SDR_MAX_LUMINANCE) ||
         (m_sdrBrightness > 0 && m_sdrBrightness != 1.0) || (m_sdrSaturation > 0 && m_sdrSaturation != 1.0);
 
-    if (!HAS_MODS)
-        return false;
+    // The same headroom rule the capture anchor is computed from: an output whose peak
+    // exceeds its reference has a non-identity anchor, and only the frame-riding mirror
+    // applies it.
+    const auto& LUM          = m_imageDescription->value().luminances;
+    const float REF          = LUM.reference > 0 ? sc<float>(LUM.reference) : 80.F;
+    const bool  HAS_HEADROOM = (LUM.max > 0 ? sc<float>(LUM.max) : REF) > REF * 1.01F;
 
-    // TODO handle some FP16 cases
-    if (m_imageDescription->value().transferFunction != CM_TRANSFER_FUNCTION_ST2084_PQ && m_imageDescription->value().transferFunction != CM_TRANSFER_FUNCTION_HLG)
-        return false;
+    // TODO handle some FP16 cases (the mods path's TF precondition, unchanged)
+    const bool HDR_TF = m_imageDescription->value().transferFunction == CM_TRANSFER_FUNCTION_ST2084_PQ || m_imageDescription->value().transferFunction == CM_TRANSFER_FUNCTION_HLG;
 
-    return *PKEEP == 2 ? true : needsACopyFB();
+    return Render::GL::mirrorRidesTheFrame({
+        .forcedOn        = *PKEEP == 1,
+        .eagerMode       = *PKEEP == 2,
+        .captureActive   = needsACopyFB(),
+        .captureHeadroom = HAS_HEADROOM,
+        .sdrModsActive   = HAS_MODS,
+        .hdrTransfer     = HDR_TF,
+    });
 }
 
 bool CMonitor::useFP16() {

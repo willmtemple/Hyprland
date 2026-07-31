@@ -92,6 +92,31 @@ namespace Render::GL {
     // True when the shader owns the matrix and the connector must be left at identity.
     bool clientCTMBelongsInShader(const SClientCTMRouting& routing);
 
+    // ---------------------------------------------------------------------------------------
+    // Which producer assembles the capture copy. Two exist: the mirror texture riding the
+    // frame as a second render target, written by the anchored USE_MIRROR shader fork, and
+    // saveBufferForMirror()'s end-of-frame render of the work buffer through the ordinary CM
+    // path. The copy is only equivalent when the capture anchor is the identity ramp; on an
+    // output with headroom the anchored encode always differs from a plain conversion, and
+    // taking the shortcut there shipped reference white at 255 instead of 235 (F-36). The
+    // selector went untested while both producers were: the shader was proven right and the
+    // code deciding whether it runs was not, which is the dead-code-conjugation failure one
+    // level up.
+    // ---------------------------------------------------------------------------------------
+
+    struct SMirrorProducer {
+        bool forcedOn         = false; // render:keep_unmodified_copy == 1
+        bool eagerMode        = false; // render:keep_unmodified_copy == 2
+        bool captureActive    = false; // a screenshare/mirror consumer exists
+        bool captureHeadroom  = false; // the capture anchor is not the identity ramp
+        bool sdrModsActive    = false; // sdrbrightness/saturation/luminance overrides in effect
+        bool hdrTransfer      = false; // output TF is PQ or HLG (the mods path's precondition)
+    };
+
+    // True: the mirror rides the frame (MRT, anchored). False: the end-of-frame copy is
+    // permitted, which is only sound when a plain conversion equals the anchored one.
+    bool mirrorRidesTheFrame(const SMirrorProducer& p);
+
     enum eFinalBlit : uint8_t {
         FINAL_BLIT_PRIMITIVE = 0, // straight blit, no shader at all
         FINAL_BLIT_SINGLE,        // one pass into the output

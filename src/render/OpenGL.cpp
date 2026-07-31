@@ -107,6 +107,24 @@ bool Render::GL::clientCTMBelongsInShader(const SClientCTMRouting& routing) {
     return true;
 }
 
+bool Render::GL::mirrorRidesTheFrame(const SMirrorProducer& p) {
+    if (p.forcedOn)
+        return true;
+
+    // The F-36 case: with headroom, reference white belongs at the anchor, and only the
+    // shader fork puts it there. Nothing about SDR overrides is relevant - the anchor
+    // differs from a plain conversion whether or not any modification is active.
+    if (p.captureActive && p.captureHeadroom)
+        return true;
+
+    // The pre-anchor rationale, preserved: when SDR overrides bake viewing preferences into
+    // the work buffer, the capture needs the unmodified copy taken before them.
+    if (p.sdrModsActive && p.hdrTransfer)
+        return p.eagerMode || p.captureActive;
+
+    return false;
+}
+
 SFinalBlit Render::GL::chooseFinalBlit(const SFinalBlitInputs& inputs) {
     // A client's matrix is applied in the shader's linear-light stage, so the pass has to run even
     // when the conversion itself is a no-op - which is the ordinary case on an SDR output.

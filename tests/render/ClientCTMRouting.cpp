@@ -447,3 +447,42 @@ TEST(ClientCTMRouting, theMatrixSurvivesTheWholeChainOnAnHDROutput) {
     EXPECT_TRUE(matrixReachesTheShader(/* descriptionsDiffer */ true, /* descriptionIdsMatch */ false, /* hasScreenShader */ false));
     EXPECT_TRUE(matrixReachesTheShader(true, false, /* hasScreenShader */ true));
 }
+
+// ------------------------------------------------------------------------------------------
+// Which producer assembles the capture copy (F-36).
+// ------------------------------------------------------------------------------------------
+
+// The defect this section exists for: an HDR output at fully-default SDR settings took the
+// end-of-frame copy, which anchors reference white at 255 instead of the shader fork's 235.
+// The selector chose by "are SDR overrides active" - a criterion unrelated to what actually
+// invalidates the shortcut, which is the anchor not being the identity ramp.
+TEST(MirrorProducer, headroomAloneForcesTheFrameRidingMirror) {
+    EXPECT_TRUE(mirrorRidesTheFrame({
+        .captureActive   = true,
+        .captureHeadroom = true,
+    }));
+}
+
+TEST(MirrorProducer, anSDROutputKeepsTheCopyShortcut) {
+    // No headroom: the anchor is the identity ramp and the plain conversion is equivalent, so
+    // the cheaper path stays.
+    EXPECT_FALSE(mirrorRidesTheFrame({
+        .captureActive   = true,
+        .captureHeadroom = false,
+    }));
+}
+
+TEST(MirrorProducer, headroomWithoutCaptureRidesNothing) {
+    // Nothing consumes the mirror; producing one would be pure cost.
+    EXPECT_FALSE(mirrorRidesTheFrame({
+        .captureActive   = false,
+        .captureHeadroom = true,
+    }));
+}
+
+TEST(MirrorProducer, sdrModsKeepTheirPreAnchorBehaviour) {
+    EXPECT_TRUE(mirrorRidesTheFrame({.captureActive = true, .sdrModsActive = true, .hdrTransfer = true}));
+    EXPECT_TRUE(mirrorRidesTheFrame({.eagerMode = true, .sdrModsActive = true, .hdrTransfer = true}));
+    EXPECT_FALSE(mirrorRidesTheFrame({.captureActive = true, .sdrModsActive = true, .hdrTransfer = false}));
+    EXPECT_TRUE(mirrorRidesTheFrame({.forcedOn = true}));
+}
