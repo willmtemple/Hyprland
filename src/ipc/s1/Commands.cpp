@@ -51,6 +51,9 @@ using namespace Hyprutils::String;
 #include "../../state/WorkspacePlacementController.hpp"
 #include "../../state/WorkspaceState.hpp"
 #include "../../version.h"
+#include "../../protocols/ColorManagement.hpp"
+#include "../../protocols/core/Compositor.hpp"
+#include "../../helpers/Format.hpp"
 
 #include "../../Compositor.hpp"
 #include "../../managers/input/InputManager.hpp"
@@ -314,6 +317,408 @@ static std::string monitorsRequest(eHyprCtlOutputFormat format, std::string requ
                 continue;
 
             result += CCommandFormatter::getMonitorData(m, format);
+        }
+    }
+
+    return result;
+}
+
+// The colour pipeline is otherwise only observable through logs and screenshots, so `cm` reports
+// what the compositor currently believes about each of its stages: how the monitor is tagged, what
+// actually went out on the connector, and what the content on screen declared itself to be.
+//
+// Strictly read-only. Nothing below may call anything that caches, reconfigures or schedules -
+// notably CMonitor::resources(), workBufferImageDescription() and useFP16(), all of which mutate -
+// because a diagnostic that perturbs the pipeline it measures is worse than no diagnostic.
+static std::string cmBool(bool b) {
+    return b ? "true" : "false";
+}
+
+static std::string cmPrimariesName(NColorManagement::ePrimaries primaries) {
+    switch (primaries) {
+        case NColorManagement::CM_PRIMARIES_SRGB: return "srgb";
+        case NColorManagement::CM_PRIMARIES_PAL_M: return "pal_m";
+        case NColorManagement::CM_PRIMARIES_PAL: return "pal";
+        case NColorManagement::CM_PRIMARIES_NTSC: return "ntsc";
+        case NColorManagement::CM_PRIMARIES_GENERIC_FILM: return "generic_film";
+        case NColorManagement::CM_PRIMARIES_BT2020: return "bt2020";
+        case NColorManagement::CM_PRIMARIES_CIE1931_XYZ: return "cie1931_xyz";
+        case NColorManagement::CM_PRIMARIES_DCI_P3: return "dci_p3";
+        case NColorManagement::CM_PRIMARIES_DISPLAY_P3: return "display_p3";
+        case NColorManagement::CM_PRIMARIES_ADOBE_RGB: return "adobe_rgb";
+        default: break;
+    }
+
+    return "unknown";
+}
+
+// Bits per colour channel of a scanout format. The whole point of tracking it here is that PQ at 8
+// bits bands visibly, so "HDR is on" and "we are still scanning out 8 bit" is the single most
+// useful pair of facts this command can put next to each other.
+static uint8_t cmFormatBitDepth(uint32_t drmFormat) {
+    switch (drmFormat) {
+        case DRM_FORMAT_INVALID: return 0;
+        case DRM_FORMAT_XRGB2101010:
+        case DRM_FORMAT_XBGR2101010:
+        case DRM_FORMAT_ARGB2101010:
+        case DRM_FORMAT_ABGR2101010:
+        case DRM_FORMAT_RGBX1010102:
+        case DRM_FORMAT_RGBA1010102:
+        case DRM_FORMAT_BGRX1010102:
+        case DRM_FORMAT_BGRA1010102: return 10;
+        case DRM_FORMAT_XRGB16161616:
+        case DRM_FORMAT_XBGR16161616:
+        case DRM_FORMAT_ARGB16161616:
+        case DRM_FORMAT_ABGR16161616:
+        case DRM_FORMAT_XRGB16161616F:
+        case DRM_FORMAT_XBGR16161616F:
+        case DRM_FORMAT_ARGB16161616F:
+        case DRM_FORMAT_ABGR16161616F: return 16;
+        default: break;
+    }
+
+    return 8;
+}
+
+static std::string cmPrimariesData(const NColorManagement::SPCPRimaries& primaries, eHyprCtlOutputFormat format) {
+    if (format == eHyprCtlOutputFormat::FORMAT_JSON)
+        return std::format(R"#({{"red": [{:.6f}, {:.6f}], "green": [{:.6f}, {:.6f}], "blue": [{:.6f}, {:.6f}], "white": [{:.6f}, {:.6f}]}})#", primaries.red.x, primaries.red.y,
+                           primaries.green.x, primaries.green.y, primaries.blue.x, primaries.blue.y, primaries.white.x, primaries.white.y);
+
+    return std::format("r {:.6f},{:.6f} g {:.6f},{:.6f} b {:.6f},{:.6f} w {:.6f},{:.6f}", primaries.red.x, primaries.red.y, primaries.green.x, primaries.green.y, primaries.blue.x,
+                       primaries.blue.y, primaries.white.x, primaries.white.y);
+}
+
+static std::string cmMatrixData(const Mat3x3& matrix, eHyprCtlOutputFormat format) {
+    const auto M = matrix.getMatrix();
+
+    if (format == eHyprCtlOutputFormat::FORMAT_JSON)
+        return std::format("[{:.6f}, {:.6f}, {:.6f}, {:.6f}, {:.6f}, {:.6f}, {:.6f}, {:.6f}, {:.6f}]", M[0], M[1], M[2], M[3], M[4], M[5], M[6], M[7], M[8]);
+
+    return std::format("[{:.6f} {:.6f} {:.6f} | {:.6f} {:.6f} {:.6f} | {:.6f} {:.6f} {:.6f}]", M[0], M[1], M[2], M[3], M[4], M[5], M[6], M[7], M[8]);
+}
+
+// Emits an image description as an object body (JSON) or as a block of indented lines (text). Both
+// forms carry the same fields in the same order, so a source and a destination description can be
+// eyeballed against each other.
+static std::string cmImageDescriptionData(const NColorManagement::SImageDescription& desc, eHyprCtlOutputFormat format, const std::string& indent) {
+    if (format == eHyprCtlOutputFormat::FORMAT_JSON)
+        return std::format(
+            R"#({{
+{0}    "transferFunction": "{1}",
+{0}    "transferFunctionPower": {2:.6f},
+{0}    "isWindowsScRGB": {3},
+{0}    "primariesNameSet": {4},
+{0}    "primariesNamed": "{5}",
+{0}    "primaries": {6},
+{0}    "luminances": {{"min": {7:.6f}, "max": {8}, "reference": {9}}},
+{0}    "luminancesExplicit": {10},
+{0}    "masteringPrimaries": {11},
+{0}    "masteringLuminances": {{"min": {12:.6f}, "max": {13}}},
+{0}    "maxCLL": {14},
+{0}    "maxFALL": {15},
+{0}    "icc": {{"present": {16}, "lutSize": {17}, "vcgt": {18}}}
+{0}}})#",
+            indent, escapeJSONStrings(NColorManagement::tfToString(desc.transferFunction)), desc.transferFunctionPower, cmBool(desc.isWindows), cmBool(desc.primariesNameSet),
+            cmPrimariesName(desc.primariesNamed), cmPrimariesData(desc.getPrimaries(), format), desc.luminances.min, desc.luminances.max, desc.luminances.reference,
+            cmBool(desc.luminancesExplicit), cmPrimariesData(desc.masteringPrimaries, format), desc.masteringLuminances.min, desc.masteringLuminances.max, desc.maxCLL,
+            desc.maxFALL, cmBool(desc.icc.present), desc.icc.lutSize, cmBool(desc.icc.vcgt.has_value()));
+
+    return std::format("{0}transferFunction: {1}\n"
+                       "{0}transferFunctionPower: {2:.6f}\n"
+                       "{0}isWindowsScRGB: {3}\n"
+                       "{0}primariesNameSet: {4}\n"
+                       "{0}primariesNamed: {5}\n"
+                       "{0}primaries: {6}\n"
+                       "{0}luminances: min {7:.6f} max {8} reference {9}\n"
+                       "{0}luminancesExplicit: {10}\n"
+                       "{0}masteringPrimaries: {11}\n"
+                       "{0}masteringLuminances: min {12:.6f} max {13}\n"
+                       "{0}maxCLL: {14}\n"
+                       "{0}maxFALL: {15}\n"
+                       "{0}icc: present {16}, lutSize {17}, vcgt {18}\n",
+                       indent, NColorManagement::tfToString(desc.transferFunction), desc.transferFunctionPower, cmBool(desc.isWindows), cmBool(desc.primariesNameSet),
+                       cmPrimariesName(desc.primariesNamed), cmPrimariesData(desc.getPrimaries(), format), desc.luminances.min, desc.luminances.max, desc.luminances.reference,
+                       cmBool(desc.luminancesExplicit), cmPrimariesData(desc.masteringPrimaries, format), desc.masteringLuminances.min, desc.masteringLuminances.max, desc.maxCLL,
+                       desc.maxFALL, cmBool(desc.icc.present), desc.icc.lutSize, cmBool(desc.icc.vcgt.has_value()));
+}
+
+// The blob as it currently sits on the connector, not what we would compute now. eotf 0 is the
+// "SDR, no metadata" blob the renderer sends to leave HDR, so it doubles as "is a blob set".
+static std::string cmHDRMetadataData(const hdr_output_metadata& meta, eHyprCtlOutputFormat format, const std::string& indent) {
+    const auto& FRAME = meta.hdmi_metadata_type1;
+
+    // display_primaries and white_point are unsigned 16 bit in units of 0.00002 per CTA 861.G, so
+    // they are decoded back to chromaticities here. The luminances stay raw - they are what the
+    // connector carries - with the min also shown in nits, since its unit is 0.0001 nits and a bare
+    // "50" next to a max of "1000" reads as a hundredfold error otherwise.
+    const auto  FROM16 = [](uint16_t v) { return sc<double>(v) / 50000.0; };
+
+    const char* EOTF_NAME = FRAME.eotf == 0 ? "traditional SDR" : FRAME.eotf == 1 ? "traditional HDR" : FRAME.eotf == 2 ? "ST2084 PQ" : FRAME.eotf == 3 ? "HLG" : "reserved";
+
+    NColorManagement::SPCPRimaries primaries = {
+        .red   = {.x = FROM16(FRAME.display_primaries[0].x), .y = FROM16(FRAME.display_primaries[0].y)},
+        .green = {.x = FROM16(FRAME.display_primaries[1].x), .y = FROM16(FRAME.display_primaries[1].y)},
+        .blue  = {.x = FROM16(FRAME.display_primaries[2].x), .y = FROM16(FRAME.display_primaries[2].y)},
+        .white = {.x = FROM16(FRAME.white_point.x), .y = FROM16(FRAME.white_point.y)},
+    };
+
+    if (format == eHyprCtlOutputFormat::FORMAT_JSON)
+        return std::format(
+            R"#({{
+{0}    "set": {1},
+{0}    "metadataType": {2},
+{0}    "eotf": {3},
+{0}    "eotfName": "{4}",
+{0}    "infoframeMetadataType": {5},
+{0}    "displayPrimaries": {6},
+{0}    "maxDisplayMasteringLuminance": {7},
+{0}    "minDisplayMasteringLuminance": {8},
+{0}    "minDisplayMasteringLuminanceNits": {9:.6f},
+{0}    "maxCLL": {10},
+{0}    "maxFALL": {11}
+{0}}})#",
+            indent, cmBool(FRAME.eotf != 0), meta.metadata_type, FRAME.eotf, EOTF_NAME, FRAME.metadata_type, cmPrimariesData(primaries, format),
+            FRAME.max_display_mastering_luminance, FRAME.min_display_mastering_luminance, sc<double>(FRAME.min_display_mastering_luminance) / 10000.0, FRAME.max_cll,
+            FRAME.max_fall);
+
+    return std::format("{0}set: {1}\n"
+                       "{0}metadataType: {2}\n"
+                       "{0}eotf: {3} ({4})\n"
+                       "{0}infoframeMetadataType: {5}\n"
+                       "{0}displayPrimaries: {6}\n"
+                       "{0}maxDisplayMasteringLuminance: {7} cd/m2\n"
+                       "{0}minDisplayMasteringLuminance: {8} ({9:.6f} cd/m2)\n"
+                       "{0}maxCLL: {10}\n"
+                       "{0}maxFALL: {11}\n",
+                       indent, cmBool(FRAME.eotf != 0), meta.metadata_type, FRAME.eotf, EOTF_NAME, FRAME.metadata_type, cmPrimariesData(primaries, format),
+                       FRAME.max_display_mastering_luminance, FRAME.min_display_mastering_luminance, sc<double>(FRAME.min_display_mastering_luminance) / 10000.0, FRAME.max_cll,
+                       FRAME.max_fall);
+}
+
+// What the content on this monitor declared itself to be, i.e. the source side of the conversion
+// whose destination is the monitor's own image description. The fullscreen window is preferred
+// because it is the only one the monitor-level pipeline (auto HDR, no-shader CTM, direct scanout)
+// ever looks at; the focused window is reported otherwise so the command is still useful when
+// nothing is fullscreen.
+static std::string cmSourceData(PHLMONITOR m, eHyprCtlOutputFormat format, const std::string& indent) {
+    const bool JSON      = format == eHyprCtlOutputFormat::FORMAT_JSON;
+    const auto FS_WINDOW = Fullscreen::controller()->getFullscreenWindow(m);
+    const auto FOCUSED   = Desktop::focusState()->window();
+    const auto WINDOW    = FS_WINDOW ? FS_WINDOW : (FOCUSED && FOCUSED->m_monitor == m ? FOCUSED : PHLWINDOW{});
+
+    if (!WINDOW)
+        return JSON ? "null" : std::format("{}none\n", indent);
+
+    const auto ROOT_SURF = WINDOW->wlSurface() ? WINDOW->wlSurface()->resource() : SP<CWLSurfaceResource>{};
+    const auto SURF      = ROOT_SURF ? ROOT_SURF->findWithCM() : SP<CWLSurfaceResource>{};
+    const bool HAS_CM    = SURF && SURF->m_colorManagement.valid();
+    const bool TAGGED    = HAS_CM && SURF->m_colorManagement->hasImageDescription();
+
+    // An untagged surface is not "no description": the compositor reads it as whatever
+    // render:cm_sdr_eotf resolves to, and that is the description the conversion actually uses.
+    const auto& DESC    = TAGGED ? SURF->m_colorManagement->imageDescription() : NColorManagement::getDefaultImageDescription()->value();
+    const bool  MATCHES = DESC == m->m_imageDescription->value();
+
+    if (JSON)
+        return std::format(
+            R"#({{
+{0}    "window": "0x{1:x}",
+{0}    "class": "{2}",
+{0}    "title": "{3}",
+{0}    "fullscreen": {4},
+{0}    "focused": {5},
+{0}    "surfaceHasColorManagement": {6},
+{0}    "taggedImageDescription": {7},
+{0}    "isHDR": {8},
+{0}    "isWindowsScRGB": {9},
+{0}    "matchesMonitor": {10},
+{0}    "imageDescription": {11}
+{0}}})#",
+            indent, rc<uintptr_t>(WINDOW.get()), escapeJSONStrings(WINDOW->m_class), escapeJSONStrings(WINDOW->m_title), cmBool(sc<bool>(FS_WINDOW)), cmBool(WINDOW == FOCUSED),
+            cmBool(HAS_CM), cmBool(TAGGED), cmBool(TAGGED && SURF->m_colorManagement->isHDR()), cmBool(TAGGED && SURF->m_colorManagement->isWindowsScRGB()), cmBool(MATCHES),
+            cmImageDescriptionData(DESC, format, indent + "    "));
+
+    return std::format("{0}window: 0x{1:x}\n"
+                       "{0}class: {2}\n"
+                       "{0}title: {3}\n"
+                       "{0}fullscreen: {4}\n"
+                       "{0}focused: {5}\n"
+                       "{0}surfaceHasColorManagement: {6}\n"
+                       "{0}taggedImageDescription: {7}\n"
+                       "{0}isHDR: {8}\n"
+                       "{0}isWindowsScRGB: {9}\n"
+                       "{0}matchesMonitor: {10}\n"
+                       "{0}imageDescription:\n{11}",
+                       indent, rc<uintptr_t>(WINDOW.get()), WINDOW->m_class, WINDOW->m_title, cmBool(sc<bool>(FS_WINDOW)), cmBool(WINDOW == FOCUSED), cmBool(HAS_CM),
+                       cmBool(TAGGED), cmBool(TAGGED && SURF->m_colorManagement->isHDR()), cmBool(TAGGED && SURF->m_colorManagement->isWindowsScRGB()), cmBool(MATCHES),
+                       cmImageDescriptionData(DESC, format, indent + "\t"));
+}
+
+static std::string cmMonitorData(PHLMONITOR m, eHyprCtlOutputFormat format) {
+    const auto& STATE  = m->m_output->state->state();
+    const auto  FORMAT = STATE.drmFormat;
+
+    // m_ctm is only ever written by CMonitor::setCTM, and the only caller of that is
+    // hyprland-ctm-control-v1, so a non-identity value here is by construction a client's.
+    // What the connector carries may still be something else: with m_noShaderCTM the renderer
+    // has overwritten it with a primaries conversion (optionally premultiplied by the client's,
+    // per render:non_shader_cm_interop).
+    const bool CLIENT_CTM_SET = m->m_ctm != Mat3x3::identity();
+
+    if (format == eHyprCtlOutputFormat::FORMAT_JSON) {
+        return std::format(
+            R"#({{
+    "name": "{}",
+    "id": {},
+    "description": "{}",
+    "enabled": {},
+    "cmType": "{}",
+    "supportsWideColor": {},
+    "supportsHDR": {},
+    "inHDR": {},
+    "wantsHDR": {},
+    "wantsWideColor": {},
+    "wideColorGamutOnConnector": {},
+    "scanoutFormat": "{}",
+    "scanoutFormatHex": "0x{:08x}",
+    "scanoutBitDepth": {},
+    "enabled10bit": {},
+    "wants10Bit": {},
+    "pendingBitDepthChange": {},
+    "lastUsedFP16": {},
+    "sdrEotf": "{}",
+    "sdrBrightness": {:.4f},
+    "sdrSaturation": {:.4f},
+    "sdrMinLuminance": {:.4f},
+    "sdrMaxLuminance": {},
+    "minLuminance": {:.4f},
+    "maxLuminance": {},
+    "maxAvgLuminance": {},
+    "imageDescriptionId": {},
+    "imageDescription": {},
+    "hdrMetadata": {},
+    "ctm": {{
+        "connector": {},
+        "connectorIsIdentity": {},
+        "fromColorManagement": {},
+        "clientCTM": {},
+        "clientCTMSet": {},
+        "clientCTMPending": {}
+    }},
+    "source": {}
+}},)#",
+            escapeJSONStrings(m->m_name), m->m_id, escapeJSONStrings(m->m_shortDescription), cmBool(m->m_enabled), escapeJSONStrings(NCMType::toString(m->m_cmType)),
+            cmBool(m->supportsWideColor()), cmBool(m->supportsHDR()), cmBool(m->inHDR()), cmBool(m->wantsHDR()), cmBool(m->wantsWideColor()), cmBool(STATE.wideColorGamut),
+            escapeJSONStrings(NFormatUtils::drmFormatName(FORMAT)), FORMAT, cmFormatBitDepth(FORMAT), cmBool(m->m_enabled10bit), cmBool(m->wants10Bit()),
+            cmBool(m->m_pendingBitDepthChange), cmBool(m->m_lastUsedFP16), escapeJSONStrings(NTransferFunction::toString(m->m_sdrEotf)), m->m_sdrBrightness, m->m_sdrSaturation,
+            m->m_sdrMinLuminance, m->m_sdrMaxLuminance, m->minLuminance(), m->maxLuminance(), m->maxAvgLuminance(), m->m_imageDescription->id(),
+            cmImageDescriptionData(m->m_imageDescription->value(), format, "    "), cmHDRMetadataData(STATE.hdrMetadata, format, "    "), cmMatrixData(STATE.ctm, format),
+            cmBool(STATE.ctm == Mat3x3::identity()), cmBool(m->doesNoShaderCM()), cmMatrixData(m->m_ctm, format), cmBool(CLIENT_CTM_SET), cmBool(m->m_ctmUpdated),
+            cmSourceData(m, format, "    "));
+    }
+
+    return std::format("Monitor {} (ID {}):\n"
+                       "\tdescription: {}\n"
+                       "\tenabled: {}\n"
+                       "\tcmType: {}\n"
+                       "\tsupportsWideColor: {}\n"
+                       "\tsupportsHDR: {}\n"
+                       "\tinHDR: {}\n"
+                       "\twantsHDR: {}\n"
+                       "\twantsWideColor: {}\n"
+                       "\twideColorGamutOnConnector: {}\n"
+                       "\tscanoutFormat: {} (0x{:08x})\n"
+                       "\tscanoutBitDepth: {}\n"
+                       "\tenabled10bit: {}\n"
+                       "\twants10Bit: {}\n"
+                       "\tpendingBitDepthChange: {}\n"
+                       "\tlastUsedFP16: {}\n"
+                       "\tsdrEotf: {}\n"
+                       "\tsdrBrightness: {:.4f}\n"
+                       "\tsdrSaturation: {:.4f}\n"
+                       "\tsdrMinLuminance: {:.4f}\n"
+                       "\tsdrMaxLuminance: {}\n"
+                       "\tminLuminance: {:.4f}\n"
+                       "\tmaxLuminance: {}\n"
+                       "\tmaxAvgLuminance: {}\n"
+                       "\timageDescription (id {}):\n{}"
+                       "\thdrMetadata:\n{}"
+                       "\tctm:\n"
+                       "\t\tconnector: {}\n"
+                       "\t\tconnectorIsIdentity: {}\n"
+                       "\t\tfromColorManagement: {}\n"
+                       "\t\tclientCTM: {}\n"
+                       "\t\tclientCTMSet: {}\n"
+                       "\t\tclientCTMPending: {}\n"
+                       "\tsource:\n{}"
+                       "\n",
+                       m->m_name, m->m_id, m->m_shortDescription, cmBool(m->m_enabled), NCMType::toString(m->m_cmType), cmBool(m->supportsWideColor()), cmBool(m->supportsHDR()),
+                       cmBool(m->inHDR()), cmBool(m->wantsHDR()), cmBool(m->wantsWideColor()), cmBool(STATE.wideColorGamut), NFormatUtils::drmFormatName(FORMAT), FORMAT,
+                       cmFormatBitDepth(FORMAT), cmBool(m->m_enabled10bit), cmBool(m->wants10Bit()), cmBool(m->m_pendingBitDepthChange), cmBool(m->m_lastUsedFP16),
+                       NTransferFunction::toString(m->m_sdrEotf), m->m_sdrBrightness, m->m_sdrSaturation, m->m_sdrMinLuminance, m->m_sdrMaxLuminance, m->minLuminance(),
+                       m->maxLuminance(), m->maxAvgLuminance(), m->m_imageDescription->id(), cmImageDescriptionData(m->m_imageDescription->value(), format, "\t\t"),
+                       cmHDRMetadataData(STATE.hdrMetadata, format, "\t\t"), cmMatrixData(STATE.ctm, format), cmBool(STATE.ctm == Mat3x3::identity()), cmBool(m->doesNoShaderCM()),
+                       cmMatrixData(m->m_ctm, format), cmBool(CLIENT_CTM_SET), cmBool(m->m_ctmUpdated), cmSourceData(m, format, "\t\t"));
+}
+
+static std::string cmRequest(eHyprCtlOutputFormat format, std::string request) {
+    CVarList vars(request, 0, ' ');
+    auto     allMonitors = false;
+
+    if (vars.size() > 2)
+        return "too many args";
+
+    if (vars.size() == 2 && vars[1] == "all")
+        allMonitors = true;
+
+    static auto PSDREOTF   = CConfigValue<Config::STRING>("render:cm_sdr_eotf");
+    static auto PAUTOHDR   = CConfigValue<Config::INTEGER>("render:cm_auto_hdr");
+    static auto PNONSHADER = CConfigValue<Config::INTEGER>("render:non_shader_cm");
+    static auto PNSINTEROP = CConfigValue<Config::INTEGER>("render:non_shader_cm_interop");
+
+    // Resolved separately from NTransferFunction::fromConfig() so this stays a pure read: that
+    // helper caches into a function-local static on first call. fromString is the same mapping.
+    const std::string SDR_EOTF_RESOLVED = NTransferFunction::toString(NTransferFunction::fromString(*PSDREOTF));
+
+    std::string       result = "";
+
+    if (format == eHyprCtlOutputFormat::FORMAT_JSON) {
+        result += std::format(
+            R"#({{
+    "config": {{
+        "render:cm_sdr_eotf": "{}",
+        "render:cm_sdr_eotfResolved": "{}",
+        "render:cm_auto_hdr": {},
+        "render:non_shader_cm": {},
+        "render:non_shader_cm_interop": {}
+    }},
+    "monitors": [)#",
+            escapeJSONStrings(*PSDREOTF), escapeJSONStrings(SDR_EOTF_RESOLVED), *PAUTOHDR, *PNONSHADER, *PNSINTEROP);
+
+        for (auto const& m : allMonitors ? State::monitorState()->allMonitors() : State::monitorState()->monitors()) {
+            if (!m->m_output || m->m_id == -1)
+                continue;
+
+            result += cmMonitorData(m, format);
+        }
+
+        trimTrailingComma(result);
+
+        result += "]\n}";
+    } else {
+        result += std::format("Config:\n"
+                              "\trender:cm_sdr_eotf: {} (resolved: {})\n"
+                              "\trender:cm_auto_hdr: {}\n"
+                              "\trender:non_shader_cm: {}\n"
+                              "\trender:non_shader_cm_interop: {}\n\n",
+                              *PSDREOTF, SDR_EOTF_RESOLVED, *PAUTOHDR, *PNONSHADER, *PNSINTEROP);
+
+        for (auto const& m : allMonitors ? State::monitorState()->allMonitors() : State::monitorState()->monitors()) {
+            if (!m->m_output || m->m_id == -1)
+                continue;
+
+            result += cmMonitorData(m, format);
         }
     }
 
@@ -1913,6 +2318,7 @@ void IPC::Socket1::registerBuiltinCommands(CSocket1& socket) {
 
     socket.registerCommand(legacyCommand("reloadshaders", COMMAND_MATCH_PREFIX, reloadShaders));
     socket.registerCommand(legacyCommand("monitors", COMMAND_MATCH_PREFIX, monitorsRequest));
+    socket.registerCommand(legacyCommand("cm", COMMAND_MATCH_PREFIX, cmRequest));
     socket.registerCommand(legacyCommand("reload", COMMAND_MATCH_PREFIX, reloadRequest));
     socket.registerCommand(SCommand{.name = "plugin", .match = COMMAND_MATCH_PREFIX, .handler = dispatchPlugin});
     socket.registerCommand(legacyCommand("notify", COMMAND_MATCH_PREFIX, dispatchNotify));

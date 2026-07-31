@@ -11,6 +11,9 @@ commands:
                           and beziers
     binds               → Lists all registered binds
     clients             → Lists all windows with their properties
+    cm                  → Dumps the colour management state of every output:
+                          image descriptions, HDR metadata, scanout format
+                          and CTM. 'cm all' includes inactive outputs
     configerrors        → Lists all current config parsing errors
     cursorpos           → Gets the current cursor position in global layout
                           coordinates

@@ -105,6 +105,13 @@ INFO COMMANDS
 
     Returns internal status information like config format or backend.
 
+**cm**
+
+    Dumps the colour management state of every output: whether HDR or wide
+    gamut is engaged, the scanout format and bit depth, the monitor's and the
+    fullscreen/focused window's image descriptions, the HDR metadata blob on
+    the connector and the current CTM. ``cm all`` includes inactive outputs.
+
 OPTIONS
 =======
 
