@@ -83,6 +83,9 @@ namespace Render {
 
         SP<IFramebuffer>          currentFB = nullptr; // current rendering to
         SP<IFramebuffer>          mainFB    = nullptr; // main to render to
+        // Whether this frame's capture copy is being written by the mirror render target. Decided
+        // once in begin() and consumed in end(); re-evaluating there could disagree mid-frame.
+        bool                      mirrorRodeThisFrame = false;
         SP<IFramebuffer>          outFB     = nullptr; // out to render to (if offloaded, etc)
 
         CRegion                   damage;

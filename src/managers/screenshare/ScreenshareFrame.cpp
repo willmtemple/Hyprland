@@ -437,9 +437,16 @@ bool CScreenshareFrame::copyShm() {
 
     const auto PMONITOR = m_session->monitor();
 
-    auto       outFB = g_pHyprRenderer->createFB();
-    outFB->alloc(m_bufferSize.x, m_bufferSize.y, shm.format);
-    outFB->setImageDescription(NColorManagement::DEFAULT_SRGB_IMAGE_DESCRIPTION);
+    // Reused across frames: allocating a framebuffer per captured frame is driver-visible
+    // churn, and the SHM path runs per frame for the whole life of a share.
+    if (!m_session->m_shmStagingFB || m_session->m_shmStagingSize != m_bufferSize || m_session->m_shmStagingFormat != shm.format) {
+        m_session->m_shmStagingFB = g_pHyprRenderer->createFB();
+        m_session->m_shmStagingFB->alloc(m_bufferSize.x, m_bufferSize.y, shm.format);
+        m_session->m_shmStagingFB->setImageDescription(NColorManagement::DEFAULT_SRGB_IMAGE_DESCRIPTION);
+        m_session->m_shmStagingSize   = m_bufferSize;
+        m_session->m_shmStagingFormat = shm.format;
+    }
+    auto outFB = m_session->m_shmStagingFB;
 
     if (!g_pHyprRenderer->beginFullFakeRender(PMONITOR, m_damage, outFB)) {
         LOGM(Log::ERR, "Can't copy: failed to begin rendering");

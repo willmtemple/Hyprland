@@ -64,6 +64,12 @@ namespace Screenshare {
 
         WP<CScreenshareSession>  m_self;
         bool                     m_stopped = false;
+        // Staging framebuffer for SHM copies, reused across frames. Allocating one per frame
+        // showed up as allocation churn on the hot capture path; the cache is invalidated when
+        // the negotiated buffer size or format moves.
+        SP<Render::IFramebuffer> m_shmStagingFB;
+        Hyprutils::Math::Vector2D m_shmStagingSize;
+        uint32_t                 m_shmStagingFormat = 0;
 
         eScreenshareType         m_type = SHARE_NONE;
         PHLMONITORREF            m_monitor;

@@ -887,15 +887,21 @@ void CHyprOpenGLImpl::begin(PHLMONITOR pMonitor, const CRegion& damage_, SP<IFra
     g_pHyprRenderer->m_renderData.mainFB = g_pHyprRenderer->m_renderData.currentFB;
     g_pHyprRenderer->m_renderData.outFB  = fb ? fb : dc<CHyprGLRenderer*>(g_pHyprRenderer.get())->m_currentRenderbuffer->getFB();
 
-    if UNLIKELY (g_pHyprRenderer->m_renderData.pMonitor->needsUnmodifiedCopy() && !m_fakeFrame) {
-        if (!g_pHyprRenderer->m_renderData.pMonitor->resources()->m_mirrorTex)
-            g_pHyprRenderer->m_renderData.pMonitor->resources()->enableMirror();
-        g_pHyprRenderer->m_renderData.mainFB->enableMirror(g_pHyprRenderer->m_renderData.pMonitor->resources()->m_mirrorTex);
-    } else {
-        if (g_pHyprRenderer->m_renderData.pMonitor->resources()->m_mirrorTex)
-            g_pHyprRenderer->m_renderData.pMonitor->resources()->disableMirror();
-        g_pHyprRenderer->m_renderData.mainFB->disableMirror();
+    // The capture copy is written straight into the mirror framebuffer as a second render
+    // target - there is no intermediate texture and no end-of-frame copy on this path. Ordering
+    // constraint: the attach must stay AFTER clearAfterInvalidation() above, whose unscissored
+    // glClear hits every draw buffer of the bound framebuffer; attached earlier, an invalidation
+    // frame would wipe the mirror's accumulated undamaged history.
+    const bool MIRROR_RIDES = g_pHyprRenderer->m_renderData.pMonitor->needsUnmodifiedCopy() && !m_fakeFrame;
+    if (MIRROR_RIDES != g_pHyprRenderer->m_renderData.pMonitor->resources()->m_mirrorRodeLast) {
+        g_pHyprRenderer->m_renderData.pMonitor->resources()->m_mirrorRodeLast = MIRROR_RIDES;
+        g_pHyprRenderer->m_renderData.pMonitor->m_blurFBDirty                 = true;
     }
+    if UNLIKELY (MIRROR_RIDES)
+        g_pHyprRenderer->m_renderData.mainFB->enableMirror(g_pHyprRenderer->m_renderData.pMonitor->resources()->mirrorFB()->getTexture());
+    else
+        g_pHyprRenderer->m_renderData.mainFB->disableMirror();
+    g_pHyprRenderer->m_renderData.mirrorRodeThisFrame = MIRROR_RIDES;
 
     g_pHyprRenderer->pushMonitorTransformEnabled(false);
 }
@@ -929,7 +935,9 @@ void CHyprOpenGLImpl::end() {
         // copy the damaged areas into the mirror buffer
         // we can't use the offloadFB for mirroring / ss, as it contains artifacts from blurring
         if UNLIKELY (g_pHyprRenderer->m_renderData.pMonitor->needsACopyFB() && !m_fakeFrame) {
-            if (saveBufferForMirror(monbox))
+            if (g_pHyprRenderer->m_renderData.mirrorRodeThisFrame)
+                g_pHyprRenderer->m_renderData.pMonitor->resources()->markMirrorFBUpdated();
+            else if (saveBufferForMirror(monbox))
                 g_pHyprRenderer->m_renderData.pMonitor->resources()->markMirrorFBUpdated();
             else
                 g_pHyprRenderer->m_renderData.pMonitor->resources()->invalidateMirrorFB();
@@ -2816,8 +2824,9 @@ void CHyprOpenGLImpl::renderInnerGlow(const CBox& box, int round, float rounding
 }
 
 bool CHyprOpenGLImpl::saveBufferForMirror(const CBox& box) {
-    const auto TEX = g_pHyprRenderer->m_renderData.pMonitor->resources()->m_mirrorTex ? g_pHyprRenderer->m_renderData.pMonitor->resources()->m_mirrorTex :
-                                                                                        g_pHyprRenderer->m_renderData.currentFB->getTexture();
+    // Only the conversion path reaches here: when the mirror rides the frame as a render
+    // target, end() skips this entirely.
+    const auto TEX = g_pHyprRenderer->m_renderData.currentFB->getTexture();
     if (!TEX) {
         Log::logger->log(Log::ERR, "Invalid source texture for mirror");
         return false;
