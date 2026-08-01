@@ -323,13 +323,6 @@ static std::string monitorsRequest(eHyprCtlOutputFormat format, std::string requ
     return result;
 }
 
-// The colour pipeline is otherwise only observable through logs and screenshots, so `cm` reports
-// what the compositor currently believes about each of its stages: how the monitor is tagged, what
-// actually went out on the connector, and what the content on screen declared itself to be.
-//
-// Strictly read-only. Nothing below may call anything that caches, reconfigures or schedules -
-// notably CMonitor::resources(), workBufferImageDescription() and useFP16(), all of which mutate -
-// because a diagnostic that perturbs the pipeline it measures is worse than no diagnostic.
 static std::string cmBool(bool b) {
     return b ? "true" : "false";
 }
@@ -352,9 +345,7 @@ static std::string cmPrimariesName(NColorManagement::ePrimaries primaries) {
     return "unknown";
 }
 
-// Bits per colour channel of a scanout format. The whole point of tracking it here is that PQ at 8
-// bits bands visibly, so "HDR is on" and "we are still scanning out 8 bit" is the single most
-// useful pair of facts this command can put next to each other.
+// Bits per colour channel of a scanout format.
 static uint8_t cmFormatBitDepth(uint32_t drmFormat) {
     switch (drmFormat) {
         case DRM_FORMAT_INVALID: return 0;
@@ -399,8 +390,7 @@ static std::string cmMatrixData(const Mat3x3& matrix, eHyprCtlOutputFormat forma
 }
 
 // Emits an image description as an object body (JSON) or as a block of indented lines (text). Both
-// forms carry the same fields in the same order, so a source and a destination description can be
-// eyeballed against each other.
+// forms carry the same fields in the same order.
 static std::string cmImageDescriptionData(const NColorManagement::SImageDescription& desc, eHyprCtlOutputFormat format, const std::string& indent) {
     if (format == eHyprCtlOutputFormat::FORMAT_JSON)
         return std::format(
@@ -450,8 +440,7 @@ static std::string cmHDRMetadataData(const hdr_output_metadata& meta, eHyprCtlOu
 
     // display_primaries and white_point are unsigned 16 bit in units of 0.00002 per CTA 861.G, so
     // they are decoded back to chromaticities here. The luminances stay raw - they are what the
-    // connector carries - with the min also shown in nits, since its unit is 0.0001 nits and a bare
-    // "50" next to a max of "1000" reads as a hundredfold error otherwise.
+    // connector carries.
     const auto  FROM16 = [](uint16_t v) { return sc<double>(v) / 50000.0; };
 
     const char* EOTF_NAME = FRAME.eotf == 0 ? "traditional SDR" : FRAME.eotf == 1 ? "traditional HDR" : FRAME.eotf == 2 ? "ST2084 PQ" : FRAME.eotf == 3 ? "HLG" : "reserved";
@@ -496,11 +485,8 @@ static std::string cmHDRMetadataData(const hdr_output_metadata& meta, eHyprCtlOu
                        FRAME.max_fall);
 }
 
-// What the content on this monitor declared itself to be, i.e. the source side of the conversion
-// whose destination is the monitor's own image description. The fullscreen window is preferred
-// because it is the only one the monitor-level pipeline (auto HDR, no-shader CTM, direct scanout)
-// ever looks at; the focused window is reported otherwise so the command is still useful when
-// nothing is fullscreen.
+// Source side of the conversion. Prefers the fullscreen window, which is the only one the
+// monitor-level pipeline looks at; otherwise the focused window on this monitor.
 static std::string cmSourceData(PHLMONITOR m, eHyprCtlOutputFormat format, const std::string& indent) {
     const bool JSON      = format == eHyprCtlOutputFormat::FORMAT_JSON;
     const auto FS_WINDOW = Fullscreen::controller()->getFullscreenWindow(m);
@@ -559,18 +545,12 @@ static std::string cmMonitorData(PHLMONITOR m, eHyprCtlOutputFormat format) {
     const auto& STATE  = m->m_output->state->state();
     const auto  FORMAT = STATE.drmFormat;
 
-    // m_ctm is only ever written by CMonitor::setCTM, and the only caller of that is
-    // hyprland-ctm-control-v1, so a non-identity value here is by construction a client's.
-    // What the connector carries may still be something else: with m_noShaderCTM the renderer
-    // has overwritten it with a primaries conversion (optionally premultiplied by the client's,
-    // per render:non_shader_cm_interop).
+    // What the connector carries may still be something else: with m_noShaderCTM the renderer has
+    // overwritten it with a primaries conversion (optionally premultiplied by the client's, per
+    // render:non_shader_cm_interop).
     const bool CLIENT_CTM_SET = m->m_ctm != Mat3x3::identity();
 
-    // Which of the two routes actually carries the client's matrix. Worth printing because the
-    // two are otherwise indistinguishable here: on the shader route the connector reads identity
-    // while clientCTM still shows the matrix, which looks exactly like a matrix that was never
-    // delivered at all. "kms" means it is multiplying the encoded scanout signal, which on a PQ
-    // output is not a colour transform - see F-13.
+    // Which route carries the client's matrix: on the shader route the connector reads identity.
     const char* const CLIENT_CTM_APPLIED_IN = !CLIENT_CTM_SET ? "none" : m->appliesClientCTMInShader() ? "shader" : "kms";
 
     if (format == eHyprCtlOutputFormat::FORMAT_JSON) {
@@ -670,9 +650,12 @@ static std::string cmMonitorData(PHLMONITOR m, eHyprCtlOutputFormat format) {
                        NTransferFunction::toString(m->m_sdrEotf), m->m_sdrBrightness, m->m_sdrSaturation, m->m_sdrMinLuminance, m->m_sdrMaxLuminance, m->minLuminance(),
                        m->maxLuminance(), m->maxAvgLuminance(), m->m_imageDescription->id(), cmImageDescriptionData(m->m_imageDescription->value(), format, "\t\t"),
                        cmHDRMetadataData(STATE.hdrMetadata, format, "\t\t"), cmMatrixData(STATE.ctm, format), cmBool(STATE.ctm == Mat3x3::identity()), cmBool(m->doesNoShaderCM()),
-                       cmMatrixData(m->m_ctm, format), cmBool(CLIENT_CTM_SET), cmBool(m->m_ctmUpdated), CLIENT_CTM_APPLIED_IN, cmMatrixData(m->m_lastShaderClientCTM, format), cmSourceData(m, format, "\t\t"));
+                       cmMatrixData(m->m_ctm, format), cmBool(CLIENT_CTM_SET), cmBool(m->m_ctmUpdated), CLIENT_CTM_APPLIED_IN, cmMatrixData(m->m_lastShaderClientCTM, format),
+                       cmSourceData(m, format, "\t\t"));
 }
 
+// Read-only. Must not call CMonitor::resources(), workBufferImageDescription() or useFP16():
+// all three mutate.
 static std::string cmRequest(eHyprCtlOutputFormat format, std::string request) {
     CVarList vars(request, 0, ' ');
     auto     allMonitors = false;
@@ -689,7 +672,7 @@ static std::string cmRequest(eHyprCtlOutputFormat format, std::string request) {
     static auto PNSINTEROP = CConfigValue<Config::INTEGER>("render:non_shader_cm_interop");
 
     // Resolved separately from NTransferFunction::fromConfig() so this stays a pure read: that
-    // helper caches into a function-local static on first call. fromString is the same mapping.
+    // helper caches into a function-local static on first call.
     const std::string SDR_EOTF_RESOLVED = NTransferFunction::toString(NTransferFunction::fromString(*PSDREOTF));
 
     std::string       result = "";

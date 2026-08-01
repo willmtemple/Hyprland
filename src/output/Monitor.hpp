@@ -142,19 +142,18 @@ namespace Monitor {
         std::vector<PHLMONITORREF> m_mirrors;
 
         // ctm
-        Mat3x3 m_ctm        = Mat3x3::identity();
+        Mat3x3 m_ctm = Mat3x3::identity();
         // True when the matrix arrived via set_ctm_for_output_precise, whose elements the
         // protocol defines as linear light in BT.709. A matrix from the original request has no
         // defined space; every client of it calibrated against the connector route, so it keeps
         // that route unconditionally.
-        bool   m_ctmLinearBT709 = false;
+        bool m_ctmLinearBT709 = false;
         // The conjugated matrix most recently uploaded to the CM shader, exactly as sent. Read
-        // by hyprctl cm; written only at the upload site in OpenGL.cpp so the diagnostic reports
-        // what happened rather than what should have.
+        // by hyprctl cm; written only at the upload site in OpenGL.cpp.
         Mat3x3 m_lastShaderClientCTM = Mat3x3::identity();
         // Which caveat sentence was last logged for a shader-routed matrix; 0 = none said.
         uint8_t m_saidCTMCaveats = 0;
-        bool   m_ctmUpdated = false;
+        bool    m_ctmUpdated     = false;
 
         // for tearing
         PHLWINDOWREF m_solitaryClient;
@@ -372,32 +371,32 @@ namespace Monitor {
 
         bool                                                        needsCM();
         /// Can do CM without shader (forDSmode ? check output image description : check workbuffer image description)
-        bool                                                               canNoShaderCM(bool forDSmode = false);
-        bool                                                               doesNoShaderCM();
+        bool canNoShaderCM(bool forDSmode = false);
+        bool doesNoShaderCM();
         /// Whether a client's hyprland-ctm-control-v1 matrix is applied by the colour management
-        /// shader on this monitor rather than by the connector's KMS CTM property. See F-13.
-        bool                                                               appliesClientCTMInShader();
+        /// shader on this monitor rather than by the connector's KMS CTM property.
+        bool                                appliesClientCTMInShader();
 
-        bool                                                               m_enabled             = false;
-        bool                                                               m_renderingInitPassed = false;
+        bool                                m_enabled             = false;
+        bool                                m_renderingInitPassed = false;
 
-        PHLWINDOWREF                                                       m_previousFSWindow;
-        bool                                                               m_needsHDRupdate = false;
+        PHLWINDOWREF                        m_previousFSWindow;
+        bool                                m_needsHDRupdate = false;
 
-        std::optional<dev_t>                                               m_cachedAllocatorDRMDev;
-        std::optional<dev_t>                                               m_cachedCompositorDRMDev;
-        int                                                                m_cachedAllocatorDRMFD  = -1;
-        int                                                                m_cachedCompositorDRMFD = -1;
-        std::optional<bool>                                                m_cachedSameGPU;
+        std::optional<dev_t>                m_cachedAllocatorDRMDev;
+        std::optional<dev_t>                m_cachedCompositorDRMDev;
+        int                                 m_cachedAllocatorDRMFD  = -1;
+        int                                 m_cachedCompositorDRMFD = -1;
+        std::optional<bool>                 m_cachedSameGPU;
 
-        NColorManagement::PImageDescription                                m_imageDescription = NColorManagement::CImageDescription::from(NColorManagement::SImageDescription{});
-        bool                                                               m_noShaderCTM      = false; // sets drm CTM, restore needed
+        NColorManagement::PImageDescription m_imageDescription = NColorManagement::CImageDescription::from(NColorManagement::SImageDescription{});
+        bool                                m_noShaderCTM      = false; // sets drm CTM, restore needed
 
-        bool                                                               m_blurFBDirty  = true;
-        bool                                                               m_lastUsedFP16 = false;
+        bool                                m_blurFBDirty  = true;
+        bool                                m_lastUsedFP16 = false;
         // Set when the colour management state wants a different bit depth than the one currently
         // scanning out; consumed at the start of the next frame.
-        bool                                                               m_pendingBitDepthChange = false;
+        bool m_pendingBitDepthChange = false;
         // The depth we last tried to set, so a link that rejects 10 bit is not retried every frame.
         std::optional<bool>                                                m_attempted10Bit;
         bool                                                               m_blurFBShouldRender = false;

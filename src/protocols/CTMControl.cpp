@@ -25,8 +25,7 @@ CHyprlandCTMControlResource::CHyprlandCTMControlResource(UP<CHyprlandCtmControlM
             return;
 
         // Version 1 and 2 semantics, kept exactly as specified: elements are [0, inf) and
-        // anything else is a protocol error. The restriction is why version 3 exists, but this
-        // request's contract does not change - see setSetCtmForOutputPrecise below.
+        // anything else is a protocol error.
         const std::array<float, 9> MAT = {wl_fixed_to_double(mat0), wl_fixed_to_double(mat1), wl_fixed_to_double(mat2), wl_fixed_to_double(mat3), wl_fixed_to_double(mat4),
                                           wl_fixed_to_double(mat5), wl_fixed_to_double(mat6), wl_fixed_to_double(mat7), wl_fixed_to_double(mat8)};
 
@@ -50,8 +49,7 @@ CHyprlandCTMControlResource::CHyprlandCTMControlResource(UP<CHyprlandCtmControlM
         // A colour transform that is more than a per-channel gain has negative off-diagonal
         // terms: a chromatic adaptation expressed in RGB - which is what a night light actually
         // is - carries them, as does any conversion between primaries. drm_color_ctm is
-        // sign-magnitude precisely so that it can carry them, and the animation lerps all nine
-        // elements without caring about sign, so nothing below this point needed changing.
+        // sign-magnitude precisely so that it can carry them.
         constexpr float            SCALE = 1e-6F;
 
         const std::array<float, 9> MAT = {sc<float>(mat0) * SCALE, sc<float>(mat1) * SCALE, sc<float>(mat2) * SCALE, sc<float>(mat3) * SCALE, sc<float>(mat4) * SCALE,
@@ -186,15 +184,9 @@ void CHyprlandCTMControlProtocol::setCTM(PHLMONITOR monitor, const Mat3x3& ctm, 
     data->ctmFrom = data->ctmTo;
     data->ctmTo   = ctm;
 
-    // Which route the fade runs on. A matrix's semantics travel with the matrix, and a fade
-    // holds two of them: applying the departing v3 matrix under an incoming legacy flag routes
-    // linear-light elements onto the connector's encoded bytes - on teardown to identity, that
-    // painted the whole fade with the ~2600 K code-space distortion, a hard flash of red that
-    // then faded out. Identity is route-agnostic (it is a no-op on either), so a fade with an
-    // identity endpoint takes the other endpoint's flag. Two non-identity endpoints with
-    // different provenance cannot share a route at all; that transition snaps instead of
-    // fading. It only occurs when a client generation change replaces one live matrix with
-    // another mid-session.
+    // A matrix's semantics travel with it, and a fade holds two. Identity is route-agnostic, so a
+    // fade with an identity endpoint takes the other endpoint's flag; two non-identity endpoints of
+    // different provenance cannot share a route and the transition snaps instead.
     const bool FROM_IDENTITY = data->ctmFrom == Mat3x3::identity();
     const bool TO_IDENTITY   = data->ctmTo == Mat3x3::identity();
     const bool FROM_LINEAR   = data->linearBT709;

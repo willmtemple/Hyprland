@@ -20,12 +20,12 @@ uniform float sdrBrightnessMultiplier;
 #endif
 
 #if USE_CLIENT_CTM
-uniform mat3 clientCTM; // hyprland-ctm-control-v1's matrix, applied in linear light. See F-13.
+uniform mat3 clientCTM; // hyprland-ctm-control-v1's matrix, applied in linear light.
 #endif
 
 #if USE_MIRROR
 // [0] the output's reference white in cd/m2, [1] where it lands in the capture range as a
-// fraction (the roll-off knee). One pair per output, never per source: that is F-34's fix.
+// fraction (the roll-off knee). One pair per output, never per source.
 uniform vec2 mirrorAnchor;
 uniform float mirrorGamutKnee; // where gamut compression starts for the capture copy; 1.0 disables it
 #endif

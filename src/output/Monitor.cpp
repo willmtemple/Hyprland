@@ -1800,21 +1800,15 @@ void CMonitor::setCTM(const Mat3x3& ctm_, bool linearBT709) {
     // Whether the shader route owns the matrix *before* the assignment: pixels on screen carry
     // that value's tint. Evaluated again after, because ownership can change with the value -
     // the final step of a fade to identity leaves the shader route (identity stays on the
-    // connector), yet the screen still wears the last tinted frame.
+    // connector).
     const bool SHADER_OWNED_OLD = appliesClientCTMInShader();
 
     m_ctm            = ctm_;
     m_ctmLinearBT709 = linearBT709;
     m_ctmUpdated     = true;
 
-    // The connector applies its matrix at scanout, so the KMS route re-tints the whole screen
-    // on the next flip with no repaint - which is why it needs nothing here and why it animated
-    // for free. A shader matrix is baked into the rendered pixels: the moment the value moves,
-    // every pixel on screen is stale, but damage tracking only repaints what something else
-    // dirtied. Without full damage the tint arrives patchwork - regions flicker between old and
-    // new as the cursor dirties them, and nothing settles until something repaints the whole
-    // output - and each tick of the fade animation lands on whatever happens to be damaged
-    // rather than fading the screen.
+    // A shader matrix is baked into rendered pixels, so every pixel on screen is stale the moment
+    // it moves. Damage tracking would only repaint what something else dirtied.
     if (SHADER_OWNED_OLD || appliesClientCTMInShader())
         g_pHyprRenderer->damageMonitor(m_self.lock());
 
@@ -2064,25 +2058,12 @@ uint16_t CMonitor::isDSBlocked(bool full) {
                 return reasons;
         }
 
-        // A client's colour matrix is applied by the colour management shader on this monitor
-        // (F-13: the connector's CTM multiplies the encoded scanout signal, which is not a colour
-        // transform), and a scanned-out buffer never reaches that shader. Compositing is the only
-        // way to honour it, so inhibit scanout while one is active.
+        // A client's colour matrix is applied by the colour management shader on this monitor, and
+        // a scanned-out buffer never reaches that shader. Compositing is the only way to honour it,
+        // so inhibit scanout while one is active.
         //
-        // This now fires on SDR outputs as well as HDR ones, because appliesClientCTMInShader()
-        // does. The narrow reading is that a fullscreen game plus a night-light client no longer
-        // scans out on an ordinary monitor either; the trade is a composited frame against a
-        // dropped tint, and it is the same trade HDR outputs have made since the shader route
-        // existed. handleFullscreenSettings() logs it.
-        //
-        // Note what this is *not*: it is reached only after the two checks above have established
-        // that there is a fullscreen window of game content type, so it does not inhibit scanout
-        // on an idle desktop, and the identity check inside appliesClientCTMInShader() means it
-        // does nothing at all unless a client is actually holding a matrix.
-        //
-        // Only in auto mode. render:direct_scanout = enable means the user has asked for scanout
-        // to win, and there the scanned-out surface simply does not get the colour shift;
-        // = disable has already set DS_BLOCK_USER above and the question does not arise.
+        // Only in auto mode: render:direct_scanout = enable lets scanout win and drops the colour
+        // shift; = disable has already set DS_BLOCK_USER above.
         if (appliesClientCTMInShader()) {
             reasons |= DS_BLOCK_CTM;
             if (!full)
@@ -2541,8 +2522,7 @@ NColorManagement::SImageDescription::SPCMasteringLuminances CMonitor::getMasteri
 }
 
 uint32_t CMonitor::getPreferredReadFormat() {
-    // BOOL, not INTEGER: the option is declared MS<Bool> and stored as a bool, and reading a
-    // one byte value through an int64_t pointer reads seven bytes past it.
+    // BOOL, not INTEGER: the option is MS<Bool>; reading it through an int64_t* over-reads.
     static const auto PFORCE8BIT = CConfigValue<Config::BOOL>("misc:screencopy_force_8b");
 
     auto              monFmt = m_output->state->state().drmFormat;
@@ -2607,15 +2587,6 @@ bool CMonitor::doesNoShaderCM() {
     return m_noShaderCTM;
 }
 
-// SDR outputs included, which is a change: this used to answer "no" for anything but an HDR
-// output. The stated reason was that the connector's CTM is only mildly wrong on an SDR output,
-// where the encoding is gamma 2.2 rather than PQ. That reason quantified a per-channel gain
-// hyprsunset stopped emitting in its Bradford rewrite. What it emits now is built in linear light,
-// and landing a linear-light matrix on gamma-2.2 code values overshoots badly: a 4000 K matrix
-// whose white is (1, 0.660, 0.379) in light arrives as (1, 0.401, 0.118), roughly 2650 K at 71% of
-// the intended luminance. Two outputs in different encodings also cannot agree with each other,
-// which is the visible symptom. The SDR route was the worse of the two, not the safer one.
-//
 // Answering yes obliges CHyprOpenGLImpl::end() to make a colour management pass exist, because on
 // a plain SDR output none otherwise would: the work buffer already carries the monitor's own image
 // description and end() blits it straight out. handleFullscreenSettings() sets the connector to
@@ -2806,9 +2777,8 @@ bool CMonitor::needsUnmodifiedCopy() {
     static const auto PKEEP = CConfigValue<Hyprlang::INT>("render:keep_unmodified_copy");
 
     // Negative means auto, which is not a modification: it resolves to whatever the target
-    // already is. Comparing against the old 0.2/80 constants made this unconditionally true
-    // once the defaults became sentinels, so every monitor looked like it had SDR overrides.
-    const bool  HAS_MODS = (m_sdrMinLuminance >= 0 && m_sdrMinLuminance != SDR_MIN_LUMINANCE) || (m_sdrMaxLuminance >= 0 && m_sdrMaxLuminance != SDR_MAX_LUMINANCE) ||
+    // already is.
+    const bool HAS_MODS = (m_sdrMinLuminance >= 0 && m_sdrMinLuminance != SDR_MIN_LUMINANCE) || (m_sdrMaxLuminance >= 0 && m_sdrMaxLuminance != SDR_MAX_LUMINANCE) ||
         (m_sdrBrightness > 0 && m_sdrBrightness != 1.0) || (m_sdrSaturation > 0 && m_sdrSaturation != 1.0);
 
     // The same headroom rule the capture anchor is computed from: an output whose peak
@@ -2851,9 +2821,8 @@ bool CMonitor::useFP16() {
 
     // Auto: use FP16 if the monitor is not sRGB
     const bool SHOULD_USE = *PFP16 == 1 || (*PFP16 == 2 && !isSRGB());
-    // Per monitor, not function-static: a static here is shared by every monitor, so on a mixed
-    // setup where one output wants fp16 and another does not, alternating calls flip it every
-    // time and rebuild the blur framebuffer each frame.
+    // Per monitor, not function-static: a static here is shared by every monitor, and a mixed setup
+    // has outputs that disagree.
     if (m_lastUsedFP16 != SHOULD_USE) {
         m_lastUsedFP16 = SHOULD_USE;
         m_blurFBDirty  = true;

@@ -1,14 +1,16 @@
 #pragma once
 
 #include <array>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <gtest/gtest.h>
 
-#include <render/ShaderLoader.hpp>
+#include "../../src/render/ShaderLoader.hpp"
 
 namespace Render::Test {
     // An RGBA colour as the shaders see it: linear floats, no clamping to [0,1].
@@ -68,11 +70,9 @@ namespace Render::Test {
 
         // The second render target, which SH_FEAT_MIRROR writes: the unmodified copy screen
         // sharing and screenshots consume. Populated by the last run() when the feature was set.
-        const std::vector<SPixel>& lastMirror() const {
-            return m_lastMirror;
-        }
+        const std::vector<SPixel>& lastMirror() const;
 
-        static bool available();
+        static bool                available();
 
       protected:
         // Compiled and cached per (shader, features) so a test sweeping many inputs does not
@@ -84,8 +84,6 @@ namespace Render::Test {
 
         std::vector<SPixel>                                          m_lastMirror;
 
-        void*                                                        m_display = nullptr;
-        void*                                                        m_context = nullptr;
         GLuint                                                       m_fbo = 0, m_targetTex = 0, m_mirrorTex = 0, m_inputTex = 0, m_vao = 0, m_vbo = 0;
         size_t                                                       m_targetWidth = 0;
 

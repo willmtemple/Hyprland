@@ -57,8 +57,7 @@ namespace Config {
 
         int                          m_supportsWideColor = 0; // 0 - auto, 1 - force enable, -1 - force disable
         int                          m_supportsHDR       = 0; // 0 - auto, 1 - force enable, -1 - force disable
-        // SDR -> HDR. Negative means auto: match the target's black and reference white rather
-        // than the transfer function's defaults, which describe a reference CRT.
+        // SDR -> HDR. Negative means auto: match the target's black and reference white.
         float m_sdrMinLuminance = -1.F;
         int   m_sdrMaxLuminance = -1;
 

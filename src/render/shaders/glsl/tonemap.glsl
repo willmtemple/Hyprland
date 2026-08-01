@@ -127,8 +127,7 @@ vec4 tonemap(vec4 color, mat3 dstXYZ, float maxLuminance, float dstMaxLuminance,
 
     // BT.2390 section 5.4.2: lowering intensity while holding Ct and Cp fixed leaves the colour
     // more saturated relative to its own brightness than it started. Scale chroma by how much the
-    // intensity actually moved. Without this, tone mapped highlights read as oversaturated -
-    // measured at +3.5% in u'v' for a 4x compression.
+    // intensity actually moved, or tone mapped highlights read as oversaturated.
     ICtCp.yz *= min(intensity > 0.0 ? ICtCp[0] / intensity : 1.0, 1.0);
 
     color = vec4(fromLMS * toLinear(vec4(ICtCpPQInv * ICtCp, 1.0), CM_TRANSFER_FUNCTION_ST2084_PQ).rgb * HDR_MAX_LUMINANCE, color[3]);
@@ -136,31 +135,16 @@ vec4 tonemap(vec4 color, mat3 dstXYZ, float maxLuminance, float dstMaxLuminance,
     return limitToPeak(color, dstMaxLuminance);
 }
 
-// ---------------------------------------------------------------------------
-// Gamut mapping
-//
-// A different operation from the tone mapping above, and the two are easily confused.
-// Tone mapping compresses *luminance* into a range the destination can reach. Gamut mapping
-// brings *colours* inside the primaries the destination can make. Neither substitutes for the
-// other, and a pipeline can get one right while getting the other wrong - which is exactly
-// what F-33 was.
-// ---------------------------------------------------------------------------
+// Gamut mapping. Tone mapping compresses *luminance* into a range the destination can reach;
+// gamut mapping brings *colours* inside the primaries it can make. Neither substitutes for the
+// other.
 
-// A bounded, strictly increasing roll-off, applied per component. Identity at or below the
-// knee, so anything already inside is left exactly where it was; above it the curve approaches
-// 1.0 without ever reaching it.
+// A bounded, strictly increasing roll-off, applied per component. Identity at or below the knee;
+// above it the curve approaches 1.0 without ever reaching it, so distinct inputs keep distinct
+// outputs where clipping would collapse them onto the ceiling.
 //
-// That last property is the whole point. Clipping maps every value past the ceiling onto the
-// ceiling, so Display P3 red and BT.2020 red - two genuinely different colours - become the
-// same pixel and the distinction is destroyed rather than dimmed. A bounded monotone curve
-// cannot do that however hard it compresses, because distinct inputs keep distinct outputs.
-//
-// The tail is Reinhard rather than a tanh. Both are bounded and monotone, but tanh saturates
-// exponentially and is numerically 1.0 by about three units past the knee, which throws away
-// the top of a wide range; Reinhard decays as 1/x and keeps separating values.
-//
-// `headroom` is floored rather than being exactly 1.0 - knee. At knee = 1.0 the excess is zero
-// and the quotient would be 0.0/0.0, which is NaN, not the 0.0 the algebra says.
+// `headroom` is floored rather than being exactly 1.0 - knee: at knee = 1.0 the quotient would be
+// 0.0/0.0, which is NaN, not the 0.0 the algebra says.
 vec3 gamutRolloff(vec3 v, float knee) {
     float headroom = max(1.0 - knee, 1e-6);
     vec3  excess   = max(v - vec3(knee), vec3(0.0));
@@ -172,33 +156,18 @@ vec3 gamutRolloff(vec3 v, float knee) {
 //   peak = max(r, g, b);  d = (peak - c) / peak;  out = peak - peak * rolloff(d, knee)
 //
 // Each channel is described by how far *below* the peak it sits, as a fraction of the peak, and
-// that distance is what gets rolled off. Three properties follow directly, and they are the
-// reasons this shape was chosen:
+// that distance is what gets rolled off. Three properties follow:
 //
-//   d == 0 for the peak channel, so `out` there is exactly `peak`: the peak is never reduced.
-//     The capture can therefore never come out darker than the clip it replaces, in any
-//     channel - rolloff(d) <= d gives out >= c componentwise. This is the property the previous
-//     version lacked, and lacking it is why it was disabled. Compressing chroma toward the
-//     achromatic point of equal *luminance* darkens saturated colours badly, because a
-//     saturated primary's luminance is inherently low: measured through this shader, BT.2020
-//     red at equal luminance came out at R = 0.46 against 1.0 for clipping. Luminance is not
-//     lightness. Anchoring on the peak channel is a cheap stand-in for anchoring on the gamut
-//     cusp, which for an RGB cube is exactly the corner where one channel is maximal, and is
-//     what a proper perceptual mapper spends a 3D LUT finding.
+//   d == 0 for the peak channel, so the peak is never reduced and rolloff(d) <= d gives out >= c
+//     componentwise: the result is never darker than the clip it replaces, in any channel.
 //
-//   d > 1 exactly when the channel is negative, which is exactly when the colour is outside the
-//     destination primaries - the work buffer is extended range, and BT.2020 red sits at
-//     (1.66, -0.125, -0.018) in a BT.709 basis. So the roll-off engages on out-of-gamut colours
-//     and, for knee close to 1, on almost nothing else.
+//   d > 1 exactly when the channel is negative, i.e. exactly when the colour is outside the
+//     destination primaries, so the roll-off engages on little else for a knee close to 1.
 //
-//   d <= knee leaves the channel bit-identical, so only channels at or below (1 - knee) * peak
-//     move at all, and knee = 1.0 reproduces clipping exactly.
+//   d <= knee leaves the channel bit-identical, and knee = 1.0 reproduces clipping exactly.
 //
-// The cost, stated plainly: it is not hue-preserving, and an in-gamut colour sitting near the
-// destination boundary inside a wide-gamut surface picks up a little of the other two channels.
-// That trade is intrinsic - two colours outside the G = 0 plane can only be told apart in the
-// capture by how much G they are given, which forces the boundary colour above them - and the
-// knee is where it is set. See F-33.
+// Not hue-preserving: an in-gamut colour near the destination boundary picks up a little of the
+// other two channels.
 vec3 gamutCompress(vec3 color, float knee) {
     float peak = max(color.r, max(color.g, color.b));
 
@@ -222,9 +191,7 @@ vec3 gamutCompress(vec3 color, float knee) {
 //
 // A knee of 1.0 means "do nothing", which is what the caller passes when the source primaries
 // already fit inside the destination's. With nothing able to fall outside, compressing would
-// only desaturate an ordinary screenshot for no benefit. The early return is not merely an
-// optimisation: it is what makes that gate provably free, since it skips the operator entirely
-// rather than relying on it being an identity.
+// only desaturate an ordinary screenshot for no benefit.
 vec3 gamutCompressNit(vec3 color, vec2 range, float knee) {
     if (knee >= 1.0)
         return color;

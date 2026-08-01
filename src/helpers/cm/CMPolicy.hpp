@@ -11,13 +11,8 @@ namespace NColorManagement {
     // need it. See sourcePeakLuminance().
     inline constexpr uint32_t DEFAULT_UNKNOWN_HDR_PEAK = 1000;
 
-    // Everything the colour management policy needs in order to decide how one image description
-    // should be converted into another.
-    //
-    // Passed explicitly rather than read from the renderer, the monitor and the config so that
-    // the decision - which is where every luminance and tone mapping question is actually
-    // settled - can be reasoned about and tested on its own. The renderer gathers these; see
-    // IHyprRenderer::getCMSettings.
+    // Everything the policy needs to decide how one image description converts into another.
+    // Gathered by IHyprRenderer::getCMSettings.
     struct SCMPolicyInputs {
         PImageDescription src;
         PImageDescription dst;
@@ -65,32 +60,17 @@ namespace NColorManagement {
     // argument, which is the whole point - nine numbers that mean the same thing on every output.
     inline const SPCPRimaries& CLIENT_CTM_PRIMARIES = NColorPrimaries::BT709;
 
-    // Re-express a linear colour transform so that it has the same effect when applied in a
-    // different RGB basis.
-    //
-    // A matrix is a transform *relative to a basis*. MATRIX is written in some basis A; TO_BASIS
-    // is the linear conversion carrying a colour from A into basis B. To act on a colour already
-    // in B, convert back into A, transform, and convert forward again - which is TO_BASIS *
-    // MATRIX * TO_BASIS^-1, the conjugate.
-    //
-    // The transform this describes is preserved exactly, luminance included; only its
-    // coordinates change. That is the property that makes one protocol request produce the same
-    // light on two outputs with different primaries, and it is why nothing is renormalised
-    // afterwards: renormalising would make the result basis-dependent again.
-    //
-    // Pure. No globals, no cache, no singletons.
+    // TO_BASIS * MATRIX * TO_BASIS^-1: re-express a linear transform so it has the same effect in
+    // another RGB basis. Preserves the transform exactly, luminance included - do not renormalise.
     SColorMatrix conjugateMatrix(const SColorMatrix& matrix, const SColorMatrix& toBasis);
 
     // A client CTM from set_ctm_for_output_precise, re-expressed in the primaries the shader
     // composites in - i.e. the destination primaries of the pass that applies it, because the
     // shader applies it after convertMatrix.
     //
-    // Without this a BT.709 matrix is evaluated in whatever basis the output happens to use. On a
-    // BT.2020 output hyprsunset's -t 4000 matrix lands at xy (0.4084, 0.3758) - about 3300 K,
-    // below the Planckian locus, so magenta - instead of the (0.3798, 0.3773) it asks for.
+    // Without this, a BT.709 matrix is evaluated in whatever basis the output uses.
     //
-    // Exactly the identity when the destination primaries are the canonical ones: the matrix is
-    // returned unchanged rather than round-tripped through a conversion that is only identity to
-    // within a rounding error.
+    // Returned unchanged when the destination is already the canonical basis, so the common case is
+    // exact.
     SColorMatrix clientCTMInPrimaries(const SColorMatrix& ctm, const WP<const CPrimaries>& dstPrimaries);
 }

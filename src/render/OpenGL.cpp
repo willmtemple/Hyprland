@@ -66,11 +66,6 @@ using namespace Desktop::View;
 using namespace Render;
 using namespace Render::GL;
 
-// The client CTM routing decisions, declared in OpenGL.hpp. Free of monitor, GL and config state
-// on purpose: the three call sites that used to hold this logic inline are in functions no test
-// can construct the world for, and getting any of them wrong turns night light off rather than
-// making it slightly wrong.
-
 bool Render::GL::clientCTMBelongsInShader(const SClientCTMRouting& routing) {
     // Identity is left on the connector: it is a no-op there and costs a shader variant here.
     if (routing.matrixIsIdentity)
@@ -78,8 +73,7 @@ bool Render::GL::clientCTMBelongsInShader(const SClientCTMRouting& routing) {
 
     // A matrix from the pre-v3 request has no defined space; every client of it calibrated its
     // numbers against the connector multiplying encoded scanout. Rerouting those into linear
-    // light would change their colour on the day the compositor updates, which is exactly the
-    // silent semantics change the v3 request was added to end.
+    // light would change their colour on the day the compositor updates.
     if (!routing.linearSemantics)
         return false;
 
@@ -99,11 +93,10 @@ bool Render::GL::clientCTMBelongsInShader(const SClientCTMRouting& routing) {
     if (routing.iccProfile)
         return false;
 
-    // SDR included, and deliberately with no test for whether a colour management pass would
-    // otherwise run. The KMS CTM multiplies whatever encoding the scanout buffer carries, so the
-    // connector route was never right on an SDR output either - it was only less obviously wrong,
-    // and since hyprsunset began emitting a linear-light matrix it is the worse of the two. Saying
-    // yes here obliges chooseFinalBlit() to make a pass exist.
+    // SDR included, with no test for whether a colour management pass would otherwise run. The KMS
+    // CTM multiplies whatever encoding the scanout buffer carries, so the connector route was never
+    // right on an SDR output either. Saying yes here obliges chooseFinalBlit() to make a pass
+    // exist.
     return true;
 }
 
@@ -111,14 +104,14 @@ bool Render::GL::mirrorRidesTheFrame(const SMirrorProducer& p) {
     if (p.forcedOn)
         return true;
 
-    // The F-36 case: with headroom, reference white belongs at the anchor, and only the
-    // shader fork puts it there. Nothing about SDR overrides is relevant - the anchor
-    // differs from a plain conversion whether or not any modification is active.
+    // With headroom, reference white belongs at the anchor, and only the shader fork puts it
+    // there. Nothing about SDR overrides is relevant - the anchor differs from a plain conversion
+    // whether or not any modification is active.
     if (p.captureActive && p.captureHeadroom)
         return true;
 
-    // The pre-anchor rationale, preserved: when SDR overrides bake viewing preferences into
-    // the work buffer, the capture needs the unmodified copy taken before them.
+    // When SDR overrides bake viewing preferences into the work buffer, the capture needs the
+    // unmodified copy taken before them.
     if (p.sdrModsActive && p.hdrTransfer)
         return p.eagerMode || p.captureActive;
 
@@ -1574,25 +1567,26 @@ WP<CShader> CHyprOpenGLImpl::renderToFBInternal(SP<ITexture> tex, const STexture
                 // The client's nine numbers are in the protocol's canonical basis, BT.709. The
                 // shader applies them after convertMatrix, i.e. in this output's own primaries,
                 // so they are conjugated into that basis first. Skipping this evaluates a BT.709
-                // matrix in BT.2020 on a wide-gamut output: measured, a 4000 K request landing at
-                // 3281 K with a magenta cast. On a BT.709 output the conjugation is exactly the
-                // identity, which CTMBasis.cpp pins down.
-                settings.clientCTM = NColorManagement::clientCTMInPrimaries(
-                    {{
-                        {CTM[0], CTM[1], CTM[2]},
-                        {CTM[3], CTM[4], CTM[5]},
-                        {CTM[6], CTM[7], CTM[8]},
-                    }},
-                    TARGET_IMAGE_DESCRIPTION->getPrimaries());
+                // matrix in whatever basis the output uses.
+                settings.clientCTM = NColorManagement::clientCTMInPrimaries({{
+                                                                                {CTM[0], CTM[1], CTM[2]},
+                                                                                {CTM[3], CTM[4], CTM[5]},
+                                                                                {CTM[6], CTM[7], CTM[8]},
+                                                                            }},
+                                                                            TARGET_IMAGE_DESCRIPTION->getPrimaries());
 
-                // What actually went to the GPU, kept for hyprctl cm. Deliberately recorded here,
-                // at the upload, rather than recomputed by the reader: a diagnostic that shares
-                // an implementation with the thing it checks can share its bugs too.
-                const auto& UP = settings.clientCTM;
+                // Recorded at the upload site so hyprctl cm reports what was sent.
+                const auto& UP                                                = settings.clientCTM;
                 g_pHyprRenderer->m_renderData.pMonitor->m_lastShaderClientCTM = Mat3x3{std::array<float, 9>{
-                    sc<float>(UP[0][0]), sc<float>(UP[0][1]), sc<float>(UP[0][2]), //
-                    sc<float>(UP[1][0]), sc<float>(UP[1][1]), sc<float>(UP[1][2]), //
-                    sc<float>(UP[2][0]), sc<float>(UP[2][1]), sc<float>(UP[2][2]), //
+                    sc<float>(UP[0][0]),
+                    sc<float>(UP[0][1]),
+                    sc<float>(UP[0][2]), //
+                    sc<float>(UP[1][0]),
+                    sc<float>(UP[1][1]),
+                    sc<float>(UP[1][2]), //
+                    sc<float>(UP[2][0]),
+                    sc<float>(UP[2][1]),
+                    sc<float>(UP[2][2]), //
                 }};
 
                 shaderFeatures |= SH_FEAT_CLIENT_CTM;
@@ -1727,15 +1721,10 @@ void CHyprOpenGLImpl::renderTextureInternal(SP<ITexture> tex, const CBox& box, c
     // longer sufficient on its own: a client's CTM still has to be applied, and this branch skips
     // renderToFBInternal() and with it all of the colour management. end() sets forceCM on the
     // pass that owns the matrix.
-    // A texture that was never tagged has a null description - cursors, snapshots and the UI
-    // textures of the very first frame all arrive here that way - and untagged is never
-    // "already in the monitor's description". The previous form of this expression hid the
-    // dereference behind &&'s short circuit; hoisting it into blitsStraightToOutput()'s
-    // argument list made the evaluation unconditional, and the first such texture crashed the
-    // compositor before its first frame completed.
-    const bool DESCRIPTIONS_MATCH =
-        tex->m_imageDescription.valid() && tex->m_imageDescription->id() == g_pHyprRenderer->m_renderData.pMonitor->m_imageDescription->id();
-    const bool renderToOutput = blitsStraightToOutput(m_applyFinalShader, data.forceCM, DESCRIPTIONS_MATCH);
+    // An untagged texture (cursors, snapshots, the first frame's UI) has a null description, which
+    // is never "already in the monitor's description".
+    const bool DESCRIPTIONS_MATCH = tex->m_imageDescription.valid() && tex->m_imageDescription->id() == g_pHyprRenderer->m_renderData.pMonitor->m_imageDescription->id();
+    const bool renderToOutput     = blitsStraightToOutput(m_applyFinalShader, data.forceCM, DESCRIPTIONS_MATCH);
 
     glActiveTexture(GL_TEXTURE0);
     tex->bind();
@@ -2426,11 +2415,8 @@ void CHyprOpenGLImpl::renderTextureWithBlurInternal(SP<ITexture> tex, const CBox
 
 static ShaderFeatureFlags getDecoFeatures() {
     const bool IS_ICC = g_pHyprRenderer->workBufferImageDescription()->value().icc.present;
-    // Decorations are drawn *into* the work buffer from sRGB, and passCMUniforms() below uploads
-    // the settings for that direction. Computing the features for the reverse direction meant
-    // SH_FEAT_SDR_MOD was never set for decorations - the source is EXT_LINEAR there, which is
-    // neither sRGB nor gamma22, so isSDR2HDR() is false - and sdrbrightness/sdrsaturation applied
-    // to window content but not to its borders, shadows or rounded corners.
+    // Decorations are drawn into the work buffer from sRGB; the features must be computed for that
+    // direction, which is the one passCMUniforms() below uploads.
     const auto settings = g_pHyprRenderer->getCMSettings(getDefaultImageDescription(), g_pHyprRenderer->workBufferImageDescription(), nullptr, true,
                                                          g_pHyprRenderer->m_renderData.pMonitor->m_sdrMinLuminance, g_pHyprRenderer->m_renderData.pMonitor->m_sdrMaxLuminance);
 
@@ -2935,6 +2921,10 @@ std::vector<uint64_t> CHyprOpenGLImpl::getDRMFormatModifiers(DRMFormat drmFormat
     }
 
     return format.modifiers;
+}
+
+bool CHyprOpenGLImpl::cmSupported() const {
+    return m_cmSupported;
 }
 
 bool CHyprOpenGLImpl::explicitSyncSupported() {

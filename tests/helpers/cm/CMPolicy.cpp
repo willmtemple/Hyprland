@@ -5,65 +5,63 @@
 using namespace NColorManagement;
 using namespace Hyprutils::Memory;
 
-namespace {
-    // The monitor's description in an HDR session: BT.2020 PQ, luminances as applyCMType() sets
-    // them from a display reporting a 1000 cd/m2 peak.
-    PImageDescription hdrMonitor(uint32_t peakNits = 1000) {
-        return CImageDescription::from({
-            .transferFunction = CM_TRANSFER_FUNCTION_ST2084_PQ,
-            .primariesNameSet = true,
-            .primariesNamed   = CM_PRIMARIES_BT2020,
-            .primaries        = getPrimaries(CM_PRIMARIES_BT2020),
-            .luminances       = {.min = 0.005F, .max = peakNits, .reference = 203},
-        });
-    }
+// The monitor's description in an HDR session: BT.2020 PQ, luminances as applyCMType() sets
+// them from a display reporting a 1000 cd/m2 peak.
+static PImageDescription hdrMonitor(uint32_t peakNits = 1000) {
+    return CImageDescription::from({
+        .transferFunction = CM_TRANSFER_FUNCTION_ST2084_PQ,
+        .primariesNameSet = true,
+        .primariesNamed   = CM_PRIMARIES_BT2020,
+        .primaries        = getPrimaries(CM_PRIMARIES_BT2020),
+        .luminances       = {.min = 0.005F, .max = peakNits, .reference = 203},
+    });
+}
 
-    // The fp16 work buffer in an HDR session.
-    PImageDescription hdrWorkBuffer(uint32_t peakNits = 1000) {
-        return CImageDescription::from({
-            .transferFunction = CM_TRANSFER_FUNCTION_EXT_LINEAR,
-            .primariesNameSet = true,
-            .primariesNamed   = CM_PRIMARIES_SRGB,
-            .primaries        = NColorPrimaries::BT709,
-            .luminances       = {.min = 0.005F, .max = peakNits, .reference = 203},
-        });
-    }
+// The fp16 work buffer in an HDR session.
+static PImageDescription hdrWorkBuffer(uint32_t peakNits = 1000) {
+    return CImageDescription::from({
+        .transferFunction = CM_TRANSFER_FUNCTION_EXT_LINEAR,
+        .primariesNameSet = true,
+        .primariesNamed   = CM_PRIMARIES_SRGB,
+        .primaries        = NColorPrimaries::BT709,
+        .luminances       = {.min = 0.005F, .max = peakNits, .reference = 203},
+    });
+}
 
-    // An ordinary SDR client surface.
-    PImageDescription sdrSurface(eTransferFunction tf = CM_TRANSFER_FUNCTION_SRGB) {
-        return CImageDescription::from({
-            .transferFunction = tf,
-            .primariesNameSet = true,
-            .primariesNamed   = CM_PRIMARIES_SRGB,
-            .primaries        = NColorPrimaries::BT709,
-            .luminances       = {.min = 0.2F, .max = 80, .reference = 80},
-        });
-    }
+// An ordinary SDR client surface.
+static PImageDescription sdrSurface(eTransferFunction tf = CM_TRANSFER_FUNCTION_SRGB) {
+    return CImageDescription::from({
+        .transferFunction = tf,
+        .primariesNameSet = true,
+        .primariesNamed   = CM_PRIMARIES_SRGB,
+        .primaries        = NColorPrimaries::BT709,
+        .luminances       = {.min = 0.2F, .max = 80, .reference = 80},
+    });
+}
 
-    // An HDR client surface that declared a mastering peak, i.e. one that actually called
-    // set_luminances. Without that flag the peak would be treated as undeclared and replaced by
-    // DEFAULT_UNKNOWN_HDR_PEAK, which is a different test.
-    PImageDescription hdrSurface(uint32_t peakNits) {
-        auto desc = SImageDescription{
-            .transferFunction = CM_TRANSFER_FUNCTION_ST2084_PQ,
-            .primariesNameSet = true,
-            .primariesNamed   = CM_PRIMARIES_BT2020,
-            .primaries        = getPrimaries(CM_PRIMARIES_BT2020),
-            .luminances       = {.min = 0.005F, .max = peakNits, .reference = 203},
-        };
-        desc.luminancesExplicit = true;
-        return CImageDescription::from(desc);
-    }
+// An HDR client surface that declared a mastering peak, i.e. one that actually called
+// set_luminances. Without that flag the peak would be treated as undeclared and replaced by
+// DEFAULT_UNKNOWN_HDR_PEAK, which is a different test.
+static PImageDescription hdrSurface(uint32_t peakNits) {
+    auto desc = SImageDescription{
+        .transferFunction = CM_TRANSFER_FUNCTION_ST2084_PQ,
+        .primariesNameSet = true,
+        .primariesNamed   = CM_PRIMARIES_BT2020,
+        .primaries        = getPrimaries(CM_PRIMARIES_BT2020),
+        .luminances       = {.min = 0.005F, .max = peakNits, .reference = 203},
+    };
+    desc.luminancesExplicit = true;
+    return CImageDescription::from(desc);
+}
 
-    SCMPolicyInputs surfaceIntoWorkBuffer(PImageDescription src, PImageDescription dst) {
-        return SCMPolicyInputs{
-            .src          = src,
-            .dst          = dst,
-            .srcIsSurface = true,
-            .modifySDR    = true,
-            .monitorTF    = CM_TRANSFER_FUNCTION_ST2084_PQ,
-        };
-    }
+static SCMPolicyInputs surfaceIntoWorkBuffer(PImageDescription src, PImageDescription dst) {
+    return SCMPolicyInputs{
+        .src          = src,
+        .dst          = dst,
+        .srcIsSurface = true,
+        .modifySDR    = true,
+        .monitorTF    = CM_TRANSFER_FUNCTION_ST2084_PQ,
+    };
 }
 
 // An untagged SDR surface is interpreted according to render:cm_sdr_eotf, because it never told
@@ -135,7 +133,7 @@ TEST(CMPolicy, sdrLuminanceOverridesOnlyApplyToSDRSources) {
     EXPECT_FLOAT_EQ(HDR.srcTFRange.max, 10000.F) << "a PQ source must keep its absolute range";
 }
 
-// F-15: the flag that decides whether the tone mapping code is compiled must be derived from
+// The flag that decides whether the tone mapping code is compiled must be derived from
 // the same number the shader re-tests, or the two can disagree and nothing bounds the result.
 TEST(CMPolicy, tonemapDecisionMatchesTheUploadedPeak) {
     // A source whose reference white differs from the destination's, so the scaling is not a
@@ -221,7 +219,7 @@ TEST(CMPolicy, primariesConversionPreservesWhite) {
 }
 
 // The luminance row of the destination's RGB->XYZ matrix is what the shader uses to weight
-// saturation. Guards the orientation that F-01 got wrong on the GPU side.
+// saturation. Guards its orientation.
 TEST(CMPolicy, destinationPrimariesMatrixIsRowMajorRGBToXYZ) {
     const auto MATRIX = computeCMSettings({.src = sdrSurface(), .dst = sdrSurface()}).dstPrimaries2XYZ;
 
@@ -234,7 +232,7 @@ TEST(CMPolicy, destinationPrimariesMatrixIsRowMajorRGBToXYZ) {
     EXPECT_NEAR(MATRIX[1][0] + MATRIX[1][1] + MATRIX[1][2], 1.0, 1e-3);
 }
 
-// F-22: the tone mapper's source peak must describe the content, not the encoding.
+// The tone mapper's source peak must describe the content, not the encoding.
 //
 // A PQ description whose client never called set_luminances carries max = 10000, which is the
 // ceiling of ST 2084. Treating that as the content's peak compresses mid-tones of material that
@@ -322,9 +320,8 @@ TEST(CMPolicy, needsCMDistinguishesMasteringMetadata) {
     EXPECT_TRUE(CImageDescription::from(a)->needsCM(CImageDescription::from(b)));
 }
 
-// F-05: an SDR surface promoted into HDR must land on the destination's diffuse white, not on a
-// reference CRT's 80 cd/m2. The two differing by a factor of 2.54 is why the desktop dimmed when
-// HDR engaged.
+// An SDR surface promoted into HDR must land on the destination's diffuse white, not on a
+// reference CRT's 80 cd/m2.
 TEST(CMPolicy, autoSDRWhiteMatchesTheDestinationReference) {
     auto inputs            = surfaceIntoWorkBuffer(sdrSurface(), hdrWorkBuffer(1000));
     inputs.sdrMinLuminance = -1.F; // auto
@@ -334,7 +331,7 @@ TEST(CMPolicy, autoSDRWhiteMatchesTheDestinationReference) {
     EXPECT_FLOAT_EQ(SETTINGS.srcTFRange.max, 203.F) << "SDR white should meet HDR reference white";
 }
 
-// F-06: and on the destination's black, not an LCD-era 0.2 cd/m2 floor.
+// And on the destination's black, not an LCD-era 0.2 cd/m2 floor.
 TEST(CMPolicy, autoSDRBlackMatchesTheDestinationBlack) {
     auto inputs            = surfaceIntoWorkBuffer(sdrSurface(), hdrWorkBuffer(1000));
     inputs.sdrMinLuminance = -1.F;

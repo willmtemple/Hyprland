@@ -50,9 +50,7 @@ namespace Render {
     };
 
     // The GLSL sources every shader may #include, and the fragment shader for each
-    // ePreparedFragmentShader. Declared here rather than in the renderer because FRAG_SHADERS is
-    // indexed by the enum above and must stay in step with it, and because the conformance tests
-    // build the same shaders outside the renderer.
+    // ePreparedFragmentShader. Also built outside the renderer by the conformance tests.
     extern const std::vector<std::string>              SHADER_INCLUDES;
     extern const std::array<std::string, SH_FRAG_LAST> FRAG_SHADERS;
 
@@ -68,8 +66,7 @@ namespace Render {
         std::string getVariantSource(ePreparedFragmentShader frag, ShaderFeatureFlags features);
 
         // The #define block a feature set expands to. Public so that callers building shader
-        // sources outside the renderer's variant cache (the conformance tests) get the same
-        // block the renderer would, rather than duplicating the flag table.
+        // sources outside the renderer's variant cache get the same block the renderer would.
         static std::string                        getDefines(ShaderFeatureFlags features);
 
         const std::map<std::string, std::string>& includes();

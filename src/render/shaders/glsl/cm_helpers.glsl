@@ -257,58 +257,34 @@ vec4
     if (srcTF != CM_TRANSFER_FUNCTION_LINEAR)
         pixColor = toNit(pixColor, srcTFRange);
 
-    // Everything from here to the premultiply operates on unpremultiplied absolute light, which
-    // is the only space in which any of it means what it says.
-    //
-    // Tone mapping a premultiplied colour maps a translucent surface as though it were dimmer,
-    // landing it on a different part of the curve than the same colour at full opacity. And a
-    // brightness multiplier or a saturation mix applied after the destination encoding is not a
-    // brightness or saturation change at all: against PQ, a factor of two on the code value is
-    // roughly a factor of sixty on the light.
+    // Everything from here to the premultiply operates on unpremultiplied absolute light. A
+    // premultiplied colour lands on a different part of the tone curve; a brightness or saturation
+    // factor applied after the destination encoding is not a brightness or saturation change at
+    // all.
 #if USE_TONEMAP
     pixColor = tonemap(pixColor, dstxyz, maxLuminance, dstMaxLuminance, eetfParams, tonemapMode);
 #endif
 
 #if USE_MIRROR
-    // Taken before the SDR appearance controls below. This copy is what screen sharing and
-    // screenshots consume, and sdrbrightness/sdrsaturation are adjustments for showing SDR
-    // content on an HDR panel, not properties of the content itself.
+    // Taken before the SDR appearance controls below: sdrbrightness/sdrsaturation are adjustments
+    // for showing SDR content on an HDR panel, not properties of the content.
     vec4 mirrorColor = pixColor;
 
-    // One curve for every surface, derived from the output rather than the source. The copy
-    // used to give each surface its own luminance mapping - SDR sources round-tripped their own
-    // range while HDR sources were tone mapped from their declared peak - so two surfaces
-    // emitting the same light captured as different pixels, and the two curves even crossed:
-    // measured on hardware, 81 cd/m2 captured as code 170 through an SDR surface and 186
-    // through a PQ one, while 203 captured as 255 and 212. wp-color-management-v1 requires the
-    // opposite ("an input signal level of reference_lum ... should produce the same output
-    // level"), and the display path already delivers it; the capture must too. See F-34.
+    // One curve for every surface, derived from the output rather than the source, so equal light
+    // captures equally (wp-color-management-v1: "an input signal level of reference_lum ... should
+    // produce the same output level"). Linear to reference white at mirrorAnchor[1], Reinhard
+    // above. No headroom -> knee 1.0 -> identity ramp.
     //
-    // pixColor is display-anchored absolute nits here, identically for every source - that part
-    // was always shared. The curve is linear up to the output's reference white, which lands at
-    // mirrorAnchor[1] of the capture range, and the existing Reinhard roll-off carries
-    // everything between reference and the output's peak into the headroom above it. On an
-    // output with no headroom the knee is 1.0 and the curve is the identity ramp, so SDR-output
-    // captures are byte-identical to what they always were.
-    //
-    // Per channel, deliberately: monotone, cheap, and the same operation for every pixel of
-    // every surface. Bright saturated HDR colour trades some hue accuracy for that consistency;
-    // the gamut compression below still handles what falls outside the primaries.
+    // Per channel: monotone, and the same operation for every pixel of every surface. Bright
+    // saturated HDR colour trades some hue accuracy for that consistency.
     mirrorColor.rgb = gamutRolloff(mirrorColor.rgb / mirrorAnchor[0] * mirrorAnchor[1], mirrorAnchor[1]) * SDR_MAX_LUMINANCE;
     vec2 mirrorRange = vec2(SDR_MIN_LUMINANCE, SDR_MAX_LUMINANCE);
 
-    // The copy goes into an unsigned buffer, so anything outside its range is lost. Colours
-    // outside the work buffer's primaries arrive here as *negative* components - the buffer is
-    // extended range, and BT.2020 red is (1.66, -0.125, -0.018) in a BT.709 basis. Clipping
-    // would land every one of them on the hull, making Display P3 red and BT.2020 red the same
-    // pixel: not dimmed, but indistinguishable. Compress instead. See F-33.
-    //
-    // Anchored on the peak channel, not on the achromatic axis: see gamutCompress(). The
-    // destination's luminance weights are deliberately not passed in - compressing toward equal
-    // luminance is what made the first attempt darker than the clip it replaced.
-    //
-    // Unpremultiplied, like the tone mapping above and for the same reason: compressing a
-    // translucent surface as though it were dimmer puts it on a different part of the curve.
+    // The copy goes into an unsigned buffer. Colours outside the work buffer's primaries arrive
+    // here as *negative* components, and clipping would land every one of them on the hull, making
+    // two genuinely different colours the same pixel. Compress instead, anchored on the peak
+    // channel rather than the achromatic axis: see gamutCompress(). Unpremultiplied, like the tone
+    // mapping above and for the same reason.
     mirrorColor.rgb = gamutCompressNit(mirrorColor.rgb, mirrorRange, mirrorGamutKnee);
 
     mirrorColor.a = finalAlpha;
@@ -322,30 +298,13 @@ vec4
 #endif
 
 #if USE_CLIENT_CTM
-    // hyprland-ctm-control-v1's matrix - night light and similar - applied here rather than
-    // pushed to the connector's KMS CTM property.
+    // hyprland-ctm-control-v1's matrix - night light and similar - applied in linear light here,
+    // not on the connector's encoded scanout signal, and after the mirror copy above so captures
+    // are unchanged. A matrix is a linear operator, so pixColor's nit scaling passes through it.
     //
-    // The KMS property multiplies the *encoded* scanout signal, and Hyprland never programs a
-    // DEGAMMA_LUT, so on a PQ output the matrix lands on PQ code values. That is not a colour
-    // transform: an intended 0.70 blue gain delivers 44% of it at 5 nits and 21% at 400, an
-    // error that worsens with brightness. Here the light is already linear, so it is. See F-13.
-    //
-    // Deliberately *after* the mirror copy taken above. The KMS CTM is applied at scanout,
-    // downstream of the mirror framebuffer, so it has never appeared in screenshots, screen
-    // shares or a mirrored second monitor. Moving it in front of that copy would silently start
-    // baking night-light tint into every capture, which is a behaviour change nobody asked for.
-    //
-    // pixColor is unpremultiplied linear light in the destination primaries here, carried in
-    // nits. A matrix is a linear operator, so the nit scaling passes straight through it and the
-    // result is the same as applying it to a 0-1 normalised triple.
-    //
-    // Applied to the light *above the display's black floor*, not to the raw nit value. The
-    // encoding on the way out subtracts dstTFRange[0] again, so applying the matrix to the raw
-    // value makes the whole transform affine: a constant of range0 * (M*white - white) / span is
-    // added to every pixel. For a warming matrix that constant is negative in G and B, and at
-    // the dark end it clamps - on a gamma-2.2 output with the 0.2 cd/m2 default floor, a code-8
-    // neutral grey came out (8, 2, 0), red, where the connector route gives (8, 5, 3). Black is
-    // the display's residual glow; a colour transform cannot tint it and should not try.
+    // Applied to the light above dstTFRange[0], the display's black floor: the encode on the way
+    // out subtracts it again, so applying the matrix to the raw value would make the whole
+    // transform affine and tint black.
     pixColor.rgb = vec3(dstTFRange[0]) + clientCTM * (pixColor.rgb - vec3(dstTFRange[0]));
 #endif
 

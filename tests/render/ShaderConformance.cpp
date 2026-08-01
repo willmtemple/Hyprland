@@ -1,8 +1,6 @@
 #include "GLFixture.hpp"
 
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
 
 #include <helpers/cm/CMPolicy.hpp>
 #include <helpers/cm/ColorManagement.hpp>
@@ -11,197 +9,163 @@ using namespace Render;
 using namespace Render::Test;
 using namespace NColorManagement;
 
-namespace {
-    // Transfer function ids, mirroring constants.h. Spelled out rather than pulled from the
-    // enum so that a renumbering of eTransferFunction shows up as a test failure instead of
-    // silently changing what is being asserted.
-    constexpr int TF_LINEAR     = 0;
-    constexpr int TF_GAMMA22    = 2;
-    constexpr int TF_EXT_LINEAR = 5;
-    constexpr int TF_SRGB       = 9;
-    constexpr int TF_PQ         = 11;
+// Transfer function ids, mirroring constants.h. Spelled out rather than pulled from the
+// enum so that a renumbering of eTransferFunction shows up as a test failure instead of
+// silently changing what is being asserted.
+constexpr int TF_LINEAR     = 0;
+constexpr int TF_GAMMA22    = 2;
+constexpr int TF_EXT_LINEAR = 5;
+constexpr int TF_SRGB       = 9;
+constexpr int TF_PQ         = 11;
 
-    // Row-major RGB->XYZ for the primaries we test against, from the published matrices.
-    constexpr std::array<float, 9> BT709_TO_XYZ = {
-        0.4124F, 0.3576F, 0.1805F, //
-        0.2126F, 0.7152F, 0.0722F, //
-        0.0193F, 0.1192F, 0.9505F, //
+// Row-major RGB->XYZ for the primaries we test against, from the published matrices.
+constexpr std::array<float, 9> BT709_TO_XYZ = {
+    0.4124F, 0.3576F, 0.1805F, //
+    0.2126F, 0.7152F, 0.0722F, //
+    0.0193F, 0.1192F, 0.9505F, //
+};
+
+// BT.2020 -> BT.709. Saturated BT.2020 colours have negative components here; that is the
+// whole point of an extended-range intermediate.
+constexpr std::array<float, 9> BT2020_TO_BT709 = {
+    1.6605F,  -0.5876F, -0.0728F, //
+    -0.1246F, 1.1329F,  -0.0083F, //
+    -0.0182F, -0.1006F, 1.1187F,  //
+};
+
+constexpr std::array<float, 9> IDENTITY_MATRIX = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+
+// PQ (SMPTE ST 2084) reference implementation, used to convert expectations expressed in
+// cd/m2 into the code values the shader produces. Independent of the shader's own code so
+// that both being wrong the same way cannot pass.
+static double pqFromNits(double nits) {
+    constexpr double M1 = 0.1593017578125, M2 = 78.84375, C1 = 0.8359375, C2 = 18.8515625, C3 = 18.6875;
+
+    const double     Y = std::clamp(nits / 10000.0, 0.0, 1.0);
+    const double     E = std::pow(Y, M1);
+    return std::pow((C1 + C2 * E) / (1.0 + C3 * E), M2);
+}
+
+static double pqToNits(double code) {
+    constexpr double M1 = 0.1593017578125, M2 = 78.84375, C1 = 0.8359375, C2 = 18.8515625, C3 = 18.6875;
+
+    const double     E = std::pow(std::clamp(code, 0.0, 1.0), 1.0 / M2);
+    return std::pow(std::max(E - C1, 0.0) / (C2 - C3 * E), 1.0 / M1) * 10000.0;
+}
+
+// A surface->work buffer conversion in an HDR session: BT.2020 PQ content into the
+// extended-range linear intermediate. Mirrors what getCMSettings() produces there.
+static SShaderInvocation hdrSurfaceToWorkBuffer(float srcPeakNits, float dstPeakNits) {
+    SShaderInvocation s;
+    s.sourceTF           = TF_PQ;
+    s.targetTF           = TF_EXT_LINEAR;
+    s.srcTFRange         = {0.005F, 10000.F};
+    s.dstTFRange         = {0.F, 80.F};
+    s.convertMatrix      = BT2020_TO_BT709;
+    s.targetPrimariesXYZ = BT709_TO_XYZ;
+    s.maxLuminance       = srcPeakNits;
+    s.dstMaxLuminance    = dstPeakNits;
+    s.tonemapMode        = 1;
+    // As computeCMSettings() fills them: source black and peak, display black and peak, in PQ.
+    s.eetfParams = {sc<float>(pqFromNits(0.005)), sc<float>(pqFromNits(srcPeakNits)), sc<float>(pqFromNits(0.005)), sc<float>(pqFromNits(dstPeakNits))};
+    // The capture copy always targets the fixed SDR range, as computeCMSettings fills it.
+    // The capture anchor is the OUTPUT's, never the source's: reference 203 landing
+    // at (235/255)^2.2 of the capture range on an output with headroom.
+    s.mirrorAnchor = {203.F, 0.835528F};
+    return s;
+}
+
+// The sRGB OETF, written out here rather than reused from the shader so both being wrong the same
+// way cannot pass.
+static double srgbFromLinear(double linear) {
+    const double L = std::max(linear, 0.0);
+    return L <= 0.0031308 ? L * 12.92 : 1.055 * std::pow(L, 1.0 / 2.4) - 0.055;
+}
+
+// The work buffer stores nits/80 (getTFMaxLuminance() returns SDR_MAX_LUMINANCE for
+// EXT_LINEAR regardless of the luminances struct), so results come back in those units.
+constexpr float WORK_BUFFER_SCALE = 80.F;
+
+// Image descriptions for the capture-gamut policy queries below. Spelled out here rather
+// than shared with tests/helpers/cm/CMPolicy.cpp so that this file keeps saying what it
+// means on its own.
+static PImageDescription bt2020PQSurface() {
+    return CImageDescription::from({
+        .transferFunction = CM_TRANSFER_FUNCTION_ST2084_PQ,
+        .primariesNameSet = true,
+        .primariesNamed   = CM_PRIMARIES_BT2020,
+        .primaries        = getPrimaries(CM_PRIMARIES_BT2020),
+        .luminances       = {.min = 0.005F, .max = 1000, .reference = 203},
+    });
+}
+
+static PImageDescription bt709Surface(eTransferFunction tf = CM_TRANSFER_FUNCTION_SRGB) {
+    return CImageDescription::from({
+        .transferFunction = tf,
+        .primariesNameSet = true,
+        .primariesNamed   = CM_PRIMARIES_SRGB,
+        .primaries        = NColorPrimaries::BT709,
+        .luminances       = {.min = 0.2F, .max = 80, .reference = 80},
+    });
+}
+
+static PImageDescription bt709WorkBuffer() {
+    return CImageDescription::from({
+        .transferFunction = CM_TRANSFER_FUNCTION_EXT_LINEAR,
+        .primariesNameSet = true,
+        .primariesNamed   = CM_PRIMARIES_SRGB,
+        .primaries        = NColorPrimaries::BT709,
+        .luminances       = {.min = 0.005F, .max = 1000, .reference = 203},
+    });
+}
+
+static SCMPolicyInputs captureInputs(PImageDescription src, PImageDescription dst) {
+    return SCMPolicyInputs{
+        .src          = src,
+        .dst          = dst,
+        .srcIsSurface = true,
+        .modifySDR    = true,
+        .monitorTF    = CM_TRANSFER_FUNCTION_ST2084_PQ,
     };
+}
 
-    // BT.2020 -> BT.709. Saturated BT.2020 colours have negative components here; that is the
-    // whole point of an extended-range intermediate and is what F-03 destroys.
-    constexpr std::array<float, 9> BT2020_TO_BT709 = {
-        1.6605F,  -0.5876F, -0.0728F, //
-        -0.1246F, 1.1329F,  -0.0083F, //
-        -0.0182F, -0.1006F, 1.1187F,  //
-    };
+// The knee the compositor actually uploads for a wide-gamut source, taken from the policy
+// rather than written down again. GAMUT_COMPRESS_KNEE is function-local in CMPolicy.cpp and
+// deliberately not exported, so this is the only honest way to reach it - and it means a
+// change to the constant moves the tests with it instead of leaving them asserting a value
+// that is no longer shipped.
+static float captureGamutKnee() {
+    return computeCMSettings(captureInputs(bt2020PQSurface(), bt709WorkBuffer())).mirrorGamutKnee;
+}
 
-    constexpr std::array<float, 9> IDENTITY_MATRIX = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-
-    // PQ (SMPTE ST 2084) reference implementation, used to convert expectations expressed in
-    // cd/m2 into the code values the shader produces. Independent of the shader's own code so
-    // that both being wrong the same way cannot pass.
-    double pqFromNits(double nits) {
-        constexpr double M1 = 0.1593017578125, M2 = 78.84375, C1 = 0.8359375, C2 = 18.8515625, C3 = 18.6875;
-
-        const double     Y = std::clamp(nits / 10000.0, 0.0, 1.0);
-        const double     E = std::pow(Y, M1);
-        return std::pow((C1 + C2 * E) / (1.0 + C3 * E), M2);
+// What the unsigned capture buffer does to the shader's output. The test fixture's mirror
+// attachment is RGBA32F so that out-of-gamut negatives are observable at all; the real
+// buffer is not, and clipping is precisely the behaviour under discussion, so any comparison
+// against "what clipping would have given" has to apply it explicitly.
+static std::vector<SPixel> clampedMirror(const std::vector<SPixel>& mirror) {
+    std::vector<SPixel> out;
+    out.reserve(mirror.size());
+    for (const auto& P : mirror) {
+        out.push_back({.r = std::clamp(P.r, 0.F, 1.F), .g = std::clamp(P.g, 0.F, 1.F), .b = std::clamp(P.b, 0.F, 1.F), .a = P.a});
     }
+    return out;
+}
 
-    double pqToNits(double code) {
-        constexpr double M1 = 0.1593017578125, M2 = 78.84375, C1 = 0.8359375, C2 = 18.8515625, C3 = 18.6875;
+// Distance from the display white point in the CIE 1976 u'v' plane. A perceptually roughly
+// uniform saturation measure, unlike an RGB channel spread, which is why it can resolve an
+// effect of a few percent.
+static double uvSaturation(const SPixel& linearBT709) {
+    const double X = BT709_TO_XYZ[0] * linearBT709.r + BT709_TO_XYZ[1] * linearBT709.g + BT709_TO_XYZ[2] * linearBT709.b;
+    const double Y = BT709_TO_XYZ[3] * linearBT709.r + BT709_TO_XYZ[4] * linearBT709.g + BT709_TO_XYZ[5] * linearBT709.b;
+    const double Z = BT709_TO_XYZ[6] * linearBT709.r + BT709_TO_XYZ[7] * linearBT709.g + BT709_TO_XYZ[8] * linearBT709.b;
 
-        const double     E = std::pow(std::clamp(code, 0.0, 1.0), 1.0 / M2);
-        return std::pow(std::max(E - C1, 0.0) / (C2 - C3 * E), 1.0 / M1) * 10000.0;
-    }
+    const double DENOM = X + 15.0 * Y + 3.0 * Z;
+    if (std::abs(DENOM) < 1e-9)
+        return 0.0;
 
-    // A surface->work buffer conversion in an HDR session: BT.2020 PQ content into the
-    // extended-range linear intermediate. Mirrors what getCMSettings() produces there.
-    SShaderInvocation hdrSurfaceToWorkBuffer(float srcPeakNits, float dstPeakNits) {
-        SShaderInvocation s;
-        s.sourceTF           = TF_PQ;
-        s.targetTF           = TF_EXT_LINEAR;
-        s.srcTFRange         = {0.005F, 10000.F};
-        s.dstTFRange         = {0.F, 80.F};
-        s.convertMatrix      = BT2020_TO_BT709;
-        s.targetPrimariesXYZ = BT709_TO_XYZ;
-        s.maxLuminance       = srcPeakNits;
-        s.dstMaxLuminance    = dstPeakNits;
-        s.tonemapMode        = 1;
-        // As computeCMSettings() fills them: source black and peak, display black and peak, in PQ.
-        s.eetfParams = {sc<float>(pqFromNits(0.005)), sc<float>(pqFromNits(srcPeakNits)), sc<float>(pqFromNits(0.005)), sc<float>(pqFromNits(dstPeakNits))};
-        // The capture copy always targets the fixed SDR range, as computeCMSettings fills it.
-        // The capture anchor is the OUTPUT's, never the source's (F-34): reference 203 landing
-        // at (235/255)^2.2 of the capture range on an output with headroom.
-        s.mirrorAnchor = {203.F, 0.835528F};
-        return s;
-    }
-
-    // Gamma 2.2, the SDR EOTF this machine's outputs resolve to (render:cm_sdr_eotf). Written
-    // out here rather than reused from the shader so both being wrong the same way cannot pass.
-    double gamma22ToLinear(double code) {
-        return std::pow(std::max(code, 0.0), 2.2);
-    }
-
-    double gamma22FromLinear(double linear) {
-        return std::pow(std::max(linear, 0.0), 1.0 / 2.2);
-    }
-
-    // An SDR output's [0,1] code range spans SDR black to SDR white, so a code value stands for a
-    // real luminance in cd/m2 and the shader's toNit()/fromLinearNit() are exactly this affine
-    // map. The floor is not zero, which is why the two domains converge at the bottom of the
-    // range - see the note in clientCTMIsAppliedInLinearLightOnSDR.
-    double sdrCodeFromNits(double nits) {
-        return gamma22FromLinear((nits - SDR_MIN_LUMINANCE) / (SDR_MAX_LUMINANCE - SDR_MIN_LUMINANCE));
-    }
-
-    double sdrNitsFromCode(double code) {
-        return gamma22ToLinear(code) * (SDR_MAX_LUMINANCE - SDR_MIN_LUMINANCE) + SDR_MIN_LUMINANCE;
-    }
-
-    // The sRGB OETF, written out here rather than reused from the shader for the same reason as
-    // gamma22FromLinear above.
-    double srgbFromLinear(double linear) {
-        const double L = std::max(linear, 0.0);
-        return L <= 0.0031308 ? L * 12.92 : 1.055 * std::pow(L, 1.0 / 2.4) - 0.055;
-    }
-
-    // Row-major, matching passCMUniforms() and SShaderInvocation::clientCTM.
-    std::array<double, 3> applyRowMajor(const std::array<float, 9>& m, const std::array<double, 3>& v) {
-        return {
-            m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
-            m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
-            m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
-        };
-    }
-
-    // The work buffer stores nits/80 (getTFMaxLuminance() returns SDR_MAX_LUMINANCE for
-    // EXT_LINEAR regardless of the luminances struct), so results come back in those units.
-    constexpr float WORK_BUFFER_SCALE = 80.F;
-
-    // Image descriptions for the capture-gamut policy queries below. Spelled out here rather
-    // than shared with tests/helpers/cm/CMPolicy.cpp so that this file keeps saying what it
-    // means on its own.
-    PImageDescription bt2020PQSurface() {
-        return CImageDescription::from({
-            .transferFunction = CM_TRANSFER_FUNCTION_ST2084_PQ,
-            .primariesNameSet = true,
-            .primariesNamed   = CM_PRIMARIES_BT2020,
-            .primaries        = getPrimaries(CM_PRIMARIES_BT2020),
-            .luminances       = {.min = 0.005F, .max = 1000, .reference = 203},
-        });
-    }
-
-    PImageDescription bt709Surface(eTransferFunction tf = CM_TRANSFER_FUNCTION_SRGB) {
-        return CImageDescription::from({
-            .transferFunction = tf,
-            .primariesNameSet = true,
-            .primariesNamed   = CM_PRIMARIES_SRGB,
-            .primaries        = NColorPrimaries::BT709,
-            .luminances       = {.min = 0.2F, .max = 80, .reference = 80},
-        });
-    }
-
-    PImageDescription bt709WorkBuffer() {
-        return CImageDescription::from({
-            .transferFunction = CM_TRANSFER_FUNCTION_EXT_LINEAR,
-            .primariesNameSet = true,
-            .primariesNamed   = CM_PRIMARIES_SRGB,
-            .primaries        = NColorPrimaries::BT709,
-            .luminances       = {.min = 0.005F, .max = 1000, .reference = 203},
-        });
-    }
-
-    SCMPolicyInputs captureInputs(PImageDescription src, PImageDescription dst) {
-        return SCMPolicyInputs{
-            .src          = src,
-            .dst          = dst,
-            .srcIsSurface = true,
-            .modifySDR    = true,
-            .monitorTF    = CM_TRANSFER_FUNCTION_ST2084_PQ,
-        };
-    }
-
-    // The knee the compositor actually uploads for a wide-gamut source, taken from the policy
-    // rather than written down again. GAMUT_COMPRESS_KNEE is function-local in CMPolicy.cpp and
-    // deliberately not exported, so this is the only honest way to reach it - and it means a
-    // change to the constant moves the tests with it instead of leaving them asserting a value
-    // that is no longer shipped (SURPRISES.md A8).
-    float captureGamutKnee() {
-        return computeCMSettings(captureInputs(bt2020PQSurface(), bt709WorkBuffer())).mirrorGamutKnee;
-    }
-
-    // What the unsigned capture buffer does to the shader's output. The test fixture's mirror
-    // attachment is RGBA32F so that out-of-gamut negatives are observable at all; the real
-    // buffer is not, and clipping is precisely the behaviour under discussion, so any comparison
-    // against "what clipping would have given" has to apply it explicitly.
-    std::vector<SPixel> clampedMirror(const std::vector<SPixel>& mirror) {
-        std::vector<SPixel> out;
-        out.reserve(mirror.size());
-        for (const auto& P : mirror) {
-            out.push_back({.r = std::clamp(P.r, 0.F, 1.F), .g = std::clamp(P.g, 0.F, 1.F), .b = std::clamp(P.b, 0.F, 1.F), .a = P.a});
-        }
-        return out;
-    }
-
-    // Distance from the display white point in the CIE 1976 u'v' plane. A perceptually roughly
-    // uniform saturation measure, unlike an RGB channel spread, which is why it can resolve the
-    // few-percent effect F-21 actually has.
-    double uvSaturation(const SPixel& linearBT709) {
-        const double X = BT709_TO_XYZ[0] * linearBT709.r + BT709_TO_XYZ[1] * linearBT709.g + BT709_TO_XYZ[2] * linearBT709.b;
-        const double Y = BT709_TO_XYZ[3] * linearBT709.r + BT709_TO_XYZ[4] * linearBT709.g + BT709_TO_XYZ[5] * linearBT709.b;
-        const double Z = BT709_TO_XYZ[6] * linearBT709.r + BT709_TO_XYZ[7] * linearBT709.g + BT709_TO_XYZ[8] * linearBT709.b;
-
-        const double DENOM = X + 15.0 * Y + 3.0 * Z;
-        if (std::abs(DENOM) < 1e-9)
-            return 0.0;
-
-        // D65, the white point of every primaries set involved here.
-        constexpr double WHITE_U = 0.1978, WHITE_V = 0.4683;
-        return std::hypot(4.0 * X / DENOM - WHITE_U, 9.0 * Y / DENOM - WHITE_V);
-    }
-
+    // D65, the white point of every primaries set involved here.
+    constexpr double WHITE_U = 0.1978, WHITE_V = 0.4683;
+    return std::hypot(4.0 * X / DENOM - WHITE_U, 9.0 * Y / DENOM - WHITE_V);
 }
 
 class ShaderConformance : public CGLTestFixture {};
@@ -251,7 +215,7 @@ TEST_F(ShaderConformance, allCMVariantsCompile) {
     }
 }
 
-// F-01: saturate() must weight channels by the luminance row of the RGB->XYZ matrix.
+// saturate() must weight channels by the luminance row of the RGB->XYZ matrix.
 //
 // The shader reads primaries[1], which in GLSL's column-major indexing is the second *column* -
 // the green primary's XYZ, (0.3576, 0.7152, 0.1192) - rather than the luminance row
@@ -288,9 +252,8 @@ TEST_F(ShaderConformance, saturateUsesLuminanceWeights) {
     }
 }
 
-// The CPU and GPU implementations of saturate() must agree. They are two spellings of one
-// function and drifting apart is how F-01 survived: the CPU one indexes a row-major
-// std::array and is correct, the GLSL one indexes a column-major mat3 and is not.
+// The CPU and GPU implementations of saturate() must agree: they are two spellings of one
+// function, and one indexes a row-major std::array while the other indexes a column-major mat3.
 TEST_F(ShaderConformance, saturateMatchesCpuReference) {
     auto settings               = SShaderInvocation{};
     settings.sourceTF           = TF_LINEAR;
@@ -322,7 +285,7 @@ TEST_F(ShaderConformance, saturateMatchesCpuReference) {
     }
 }
 
-// F-02: the tone curve must not darken content that already fits in the display's range.
+// The tone curve must not darken content that already fits in the display's range.
 //
 // Reference white is the anchor of the whole image. The extended-Reinhard curve has no anchor
 // there, so diffuse white is pulled down whenever any compression is active - by a factor that
@@ -344,7 +307,7 @@ TEST_F(ShaderConformance, tonemapPreservesReferenceWhite) {
     EXPECT_NEAR(RESULT_NITS, 203.F, 203.F * 0.02F) << "diffuse white was moved by more than 2%";
 }
 
-// F-03: tone mapping must not clip the gamut.
+// Tone mapping must not clip the gamut.
 //
 // The work buffer is BT.709 while the content is BT.2020, so out-of-gamut colours legitimately
 // carry negative components. tonemap() ends with clamp(colour, 0.0, dstMaxLuminance), which
@@ -372,18 +335,17 @@ TEST_F(ShaderConformance, tonemapPreservesWideGamutPrimaries) {
     EXPECT_LT(std::min(OUT[2].r, OUT[2].g), -1e-4F) << "BT.2020 blue lost its out-of-gamut excursion";
 }
 
-// F-12: tone mapping must be independent of alpha.
+// Tone mapping must be independent of alpha.
 //
 // doColorManagement() premultiplies before calling tonemap(), so a translucent surface is tone
 // mapped as though it were dimmer and lands on a different part of the curve. Dividing the
 // result back out by alpha must recover the same colour.
 TEST_F(ShaderConformance, tonemapIsAlphaInvariant) {
-    auto                      settings = hdrSurfaceToWorkBuffer(4000.F, 427.F);
+    auto settings = hdrSurfaceToWorkBuffer(4000.F, 427.F);
 
-    // Scaling a PQ code by a linear factor is normally the B1 error (SURPRISES.md). It is
-    // legitimate here and only here: this test compares the pipeline against itself on the
-    // identical input, so the input needs to be *some* non-grey colour and its physical
-    // meaning never enters the claim.
+    // Scaling a PQ code by a linear factor is not a luminance scaling. It is legitimate here and
+    // only here: this test compares the pipeline against itself on the identical input, so the
+    // input needs to be *some* non-grey colour and its physical meaning never enters the claim.
     const float               LEVEL  = pqFromNits(1000.0);
     const std::vector<SPixel> INPUTS = {{.r = LEVEL, .g = LEVEL * 0.6F, .b = LEVEL * 0.3F, .a = 1.F}};
 
@@ -403,7 +365,7 @@ TEST_F(ShaderConformance, tonemapIsAlphaInvariant) {
     }
 }
 
-// F-11: sdrbrightness must scale light, not code values.
+// sdrbrightness must scale light, not code values.
 //
 // It is applied after fromLinearNit(), so in an HDR session it multiplies PQ code values.
 // PQ is a ~100 dB perceptual curve, so a 2x code value is emphatically not 2x the light.
@@ -433,7 +395,7 @@ TEST_F(ShaderConformance, sdrBrightnessIsLinearInLight) {
     EXPECT_NEAR(DOUBLED_NITS, BASE_NITS * 2.0, BASE_NITS * 2.0 * 0.02) << "sdrbrightness 2.0 gave " << DOUBLED_NITS << " nit from " << BASE_NITS << " nit";
 }
 
-// F-21: compressing intensity while holding chroma fixed raises saturation.
+// Compressing intensity while holding chroma fixed raises saturation.
 //
 // tonemap() rewrites ICtCp[0] and leaves Ct/Cp untouched. ITU-R BT.2390 section 5.4.2 specifies
 // a chroma correction for exactly this reason.
@@ -441,7 +403,7 @@ TEST_F(ShaderConformance, sdrBrightnessIsLinearInLight) {
 // The effect is small - measured at +2.7 to +4.6% in CIE 1976 u'v' for a 3-5x compression - and
 // is easily swamped, so this test is deliberately arranged to isolate it. The source uses the
 // destination's own primaries (identity convertMatrix) and stays inside the gamut, because
-// out-of-gamut inputs hit the clamp in tonemap() (F-03), and that clamp moves saturation by tens
+// out-of-gamut inputs hit the clamp in tonemap(), and that clamp moves saturation by tens
 // of percent in either direction depending on the colour. Measuring the chroma error through
 // the clamp measures the clamp.
 TEST_F(ShaderConformance, tonemapDoesNotRaiseSaturation) {
@@ -467,7 +429,7 @@ TEST_F(ShaderConformance, tonemapDoesNotRaiseSaturation) {
         const double IN_SATURATION  = uvSaturation(INPUT_LINEAR);
         const double OUT_SATURATION = uvSaturation({.r = OUT[i].r, .g = OUT[i].g, .b = OUT[i].b});
 
-        // Nothing may be clipped, or we are measuring F-03 instead.
+        // Nothing may be clipped, or we are measuring the clamp instead.
         ASSERT_GT(std::min({OUT[i].r, OUT[i].g, OUT[i].b}), 0.F) << "px " << i << " was clamped; the test no longer isolates chroma";
 
         EXPECT_LE(OUT_SATURATION, IN_SATURATION * 1.01) << "px " << i << ": tone mapping raised u'v' saturation from " << IN_SATURATION << " to " << OUT_SATURATION << " ("
@@ -503,32 +465,30 @@ TEST_F(ShaderConformance, transferFunctionsRoundTrip) {
     }
 }
 
-namespace {
-    // ITU-R BT.2390-11 section 5.4.1 EETF, in the test, independent of the shader's implementation.
-    // Reproducing the standard here rather than sharing code with the shader is the point: a
-    // transcription error in one would otherwise be invisible.
-    double referenceEETF(double nits, double srcBlack, double srcPeak, double dstBlack, double dstPeak) {
-        const double SRC_MIN = pqFromNits(srcBlack), SRC_MAX = pqFromNits(srcPeak);
-        const double DST_MIN = pqFromNits(dstBlack), DST_MAX = pqFromNits(dstPeak);
+// ITU-R BT.2390-11 section 5.4.1 EETF, in the test, independent of the shader's implementation.
+// Reproducing the standard here rather than sharing code with the shader is the point: a
+// transcription error in one would otherwise be invisible.
+static double referenceEETF(double nits, double srcBlack, double srcPeak, double dstBlack, double dstPeak) {
+    const double SRC_MIN = pqFromNits(srcBlack), SRC_MAX = pqFromNits(srcPeak);
+    const double DST_MIN = pqFromNits(dstBlack), DST_MAX = pqFromNits(dstPeak);
 
-        const double SPAN = SRC_MAX - SRC_MIN;
-        if (SPAN <= 0.0)
-            return nits;
+    const double SPAN = SRC_MAX - SRC_MIN;
+    if (SPAN <= 0.0)
+        return nits;
 
-        const double E1      = (pqFromNits(nits) - SRC_MIN) / SPAN;
-        const double MAX_LUM = (DST_MAX - SRC_MIN) / SPAN;
-        const double MIN_LUM = (DST_MIN - SRC_MIN) / SPAN;
-        const double KS      = 1.5 * MAX_LUM - 0.5;
+    const double E1      = (pqFromNits(nits) - SRC_MIN) / SPAN;
+    const double MAX_LUM = (DST_MAX - SRC_MIN) / SPAN;
+    const double MIN_LUM = (DST_MIN - SRC_MIN) / SPAN;
+    const double KS      = 1.5 * MAX_LUM - 0.5;
 
-        double       e2 = E1;
-        if (E1 > KS && KS < 1.0) {
-            const double T = (E1 - KS) / (1.0 - KS), T2 = T * T, T3 = T2 * T;
-            e2 = (2.0 * T3 - 3.0 * T2 + 1.0) * KS + (T3 - 2.0 * T2 + T) * (1.0 - KS) + (-2.0 * T3 + 3.0 * T2) * MAX_LUM;
-        }
-
-        const double E3 = e2 + MIN_LUM * std::pow(std::max(1.0 - e2, 0.0), 4.0);
-        return pqToNits(E3 * SPAN + SRC_MIN);
+    double       e2 = E1;
+    if (E1 > KS && KS < 1.0) {
+        const double T = (E1 - KS) / (1.0 - KS), T2 = T * T, T3 = T2 * T;
+        e2 = (2.0 * T3 - 3.0 * T2 + 1.0) * KS + (T3 - 2.0 * T2 + T) * (1.0 - KS) + (-2.0 * T3 + 3.0 * T2) * MAX_LUM;
     }
+
+    const double E3 = e2 + MIN_LUM * std::pow(std::max(1.0 - e2, 0.0), 4.0);
+    return pqToNits(E3 * SPAN + SRC_MIN);
 }
 
 // The tone curve must be the standard one, not merely a curve that happens to preserve white.
@@ -613,7 +573,7 @@ TEST_F(ShaderConformance, mirrorCopyExcludesSDRModifications) {
     EXPECT_GT(BRIGHT[0].g, BASE[0].g) << "sdrbrightness did not reach the primary output";
 }
 
-// F-29: the capture copy must tone map HDR content, not clip it.
+// The capture copy must tone map HDR content, not clip it.
 //
 // The mirror attachment is what screenshots and screen sharing consume. It is encoded straight
 // into an SDR range, so an HDR source has everything above that range flattened to white - which
@@ -650,17 +610,13 @@ TEST_F(ShaderConformance, mirrorTonemapsHDRRatherThanClipping) {
     }
 }
 
-// F-33. The capture copy is written into an unsigned buffer, so out-of-gamut colours - which
-// reach the mirror as *negative* components, because the work buffer is extended range - cannot
-// be stored. Clipping them lands every one on the gamut hull, so two genuinely different colours
-// become the same pixel: Display P3 red and BT.2020 red both captured as (255, 0, 0) on hardware.
+// The capture copy is written into an unsigned buffer, so out-of-gamut colours - which reach the
+// mirror as *negative* components, because the work buffer is extended range - cannot be stored.
+// Clipping them lands every one on the gamut hull, so two genuinely different colours become the
+// same pixel. The distinction has to survive, not merely the brightness.
 //
-// The distinction has to survive, not merely the brightness.
-//
-// These two were disabled on 2026-07-31 when the first replacement was measured to be worse than
-// the clip. They are re-enabled against the peak-anchored operator, unchanged in what they
-// assert except where noted at each site. The knee is not hardcoded here; it comes from
-// computeCMSettings(), so the test cannot drift from what the compositor actually uploads.
+// The knee is not hardcoded here; it comes from computeCMSettings(), so the test cannot drift
+// from what the compositor actually uploads.
 TEST_F(ShaderConformance, mirrorSeparatesOutOfGamutPrimaries) {
     auto settings            = hdrSurfaceToWorkBuffer(1000.F, 400.F);
     settings.mirrorGamutKnee = captureGamutKnee();
@@ -669,9 +625,7 @@ TEST_F(ShaderConformance, mirrorSeparatesOutOfGamutPrimaries) {
     // Three reds at *identical luminance*, so the only thing separating them is chromaticity.
     //
     // Each channel is converted from its own luminance in nits. Scaling a PQ *code* by a linear
-    // coefficient - which this test did originally - is meaningless: PQ is steeply non-linear,
-    // so code x 0.6274 is 22 nits rather than the 127 intended. That version fed three arbitrary
-    // dim colours, watched them come out different, and passed, having tested nothing.
+    // coefficient is meaningless: PQ is steeply non-linear.
     //
     // Vectors are the red primary of each space re-expressed in BT.2020 and divided by its
     // luminance there, so multiplying by a target luminance gives equal-luminance triples.
@@ -683,11 +637,8 @@ TEST_F(ShaderConformance, mirrorSeparatesOutOfGamutPrimaries) {
     // xy (0.67881, 0.31940) against Display P3 red's (0.680, 0.320) - close enough to stand for
     // it, and honestly a surrogate rather than the thing itself.
     //
-    // The row this replaced, (3.4329, 0.1386, 0.0714), was at xy (0.6727, 0.3032) and was not on
-    // the line between the two primaries at all. It mattered: its blue component survives
-    // clipping at code 8, so the pair was already separated by the bug this test exists to
-    // catch, and the test would have passed for the wrong reason. The assertion below that
-    // clipping *fails* these inputs is there so that can never silently happen again.
+    // The assertion below that clipping *fails* these inputs guards against a row whose channels
+    // survive clipping, which would make the separation checks pass for the wrong reason.
     constexpr double                         TARGET_NITS    = 50.0;
     const std::vector<std::array<double, 3>> UNIT_LUMINANCE = {
         {2.950559, 0.324951, 0.077086}, // BT.709 red
@@ -726,8 +677,8 @@ TEST_F(ShaderConformance, mirrorSeparatesOutOfGamutPrimaries) {
 
     // And the inputs really do exercise the bug. Run the same colours with compression off,
     // clamp as the unsigned capture buffer would, and require at least one pair to collapse: if
-    // clipping already separated all three, the assertions above would be satisfied by the
-    // defect and would prove nothing (SURPRISES.md B1, B5).
+    // clipping already separated all three, the assertions above would be satisfied by the defect
+    // and would prove nothing.
     settings.mirrorGamutKnee = 1.F;
     run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_MIRROR, settings, INPUTS);
     const auto CLIPPED = clampedMirror(lastMirror());
@@ -740,12 +691,9 @@ TEST_F(ShaderConformance, mirrorSeparatesOutOfGamutPrimaries) {
     EXPECT_TRUE(collapsed) << "clipping separates every pair of these inputs, so they do not demonstrate the defect and the checks above are vacuous";
 }
 
-// The other half of F-33's fix, and the more important one for everyday use: when the source
-// gamut already fits inside the destination's, computeCMSettings() disables compression by
-// passing a knee of 1.0, and the capture must then be untouched.
-//
-// Without this gate the fix is worse than the bug: see the sRGB red figure in
-// mirrorCompressionIsNotFreeForInGamutContent below, which measures the cost the gate avoids.
+// The gate: when the source gamut already fits inside the destination's, computeCMSettings()
+// disables compression by passing a knee of 1.0, and the capture must then be untouched.
+// mirrorCompressionIsNotFreeForInGamutContent below measures the cost the gate avoids.
 TEST_F(ShaderConformance, mirrorLeavesInGamutContentAloneWhenCompressionIsOff) {
     auto settings            = hdrSurfaceToWorkBuffer(1000.F, 400.F);
     settings.mirrorGamutKnee = 1.F;
@@ -777,11 +725,9 @@ TEST_F(ShaderConformance, mirrorLeavesInGamutContentAloneWhenCompressionIsOff) {
     // the test above proves nothing. Neutral white sits on the achromatic axis and is untouched
     // either way, so it is excluded.
     //
-    // Summed over all three channels rather than measured on green alone, which is what this
-    // asked for when the operator was luminance-anchored. The peak-anchored operator does not
-    // move the peak channel *at all* - that is the property mirrorGamutCompressionNeverDarkens
-    // exists to hold it to - and green is the peak channel of BT.2020 green, so a green-only
-    // difference there is exactly zero by design.
+    // Summed over all three channels: the peak-anchored operator does not move the peak channel at
+    // all, which mirrorGamutCompressionNeverDarkensAnyChannel holds it to, so a difference measured
+    // on the peak channel alone would be exactly zero by design.
     for (size_t i = 0; i < 2; ++i) {
         const float DELTA = std::abs(WITH_KNEE_ON[i].r - WITH_KNEE_OFF[i].r) + std::abs(WITH_KNEE_ON[i].g - WITH_KNEE_OFF[i].g) + std::abs(WITH_KNEE_ON[i].b - WITH_KNEE_OFF[i].b);
         EXPECT_GT(DELTA, 1.F / 255.F) << "the knee had no effect on primary " << i << ", so this comparison is vacuous";
@@ -793,19 +739,9 @@ TEST_F(ShaderConformance, mirrorLeavesInGamutContentAloneWhenCompressionIsOff) {
     EXPECT_NEAR(WITH_KNEE_ON[2].b, WITH_KNEE_OFF[2].b, 1e-4F) << "neutral white was altered by gamut compression";
 }
 
-// The assertion whose absence let the bad version ship, and the single most important case here.
-//
-// The first replacement satisfied both tests above - it separated the primaries and it left
-// white alone - and was still worse than the defect, because it separated them by dragging every
-// saturated colour toward a dark grey. Compressing chroma toward the achromatic point of equal
-// *luminance* does that necessarily: a saturated primary's luminance is inherently low, red's is
-// 0.21, so the anchor it is pulled toward is dark. Measured through this shader, BT.2020 red at
-// equal luminance came out at R = 0.46 against 1.0 for clipping.
-//
-// Nothing in the suite could see it. Separation and achromatic invariance are both indifferent
-// to how bright the result is. So state it directly: gamut *mapping* may move a colour sideways,
-// but it may never make the capture darker than the clip it replaces - in any channel, for any
-// input.
+// Separation and achromatic invariance are both indifferent to how bright the result is, so state
+// the remaining property directly: gamut mapping may move a colour sideways, but it may never make
+// the capture darker than the clip it replaces - in any channel, for any input.
 TEST_F(ShaderConformance, mirrorGamutCompressionNeverDarkensAnyChannel) {
     auto settings = hdrSurfaceToWorkBuffer(1000.F, 400.F);
 
@@ -819,9 +755,9 @@ TEST_F(ShaderConformance, mirrorGamutCompressionNeverDarkensAnyChannel) {
     // operator can be handed: outside the destination gamut, inside it, above its white, below
     // its black.
     struct SCase {
-        const char*           name;
-        std::array<double, 3> unitLuminance;
-        double                nits;
+        const char*           name          = "";
+        std::array<double, 3> unitLuminance = {0.0, 0.0, 0.0};
+        double                nits          = 0.0;
     };
 
     const std::vector<SCase> CASES = {
@@ -861,26 +797,8 @@ TEST_F(ShaderConformance, mirrorGamutCompressionNeverDarkensAnyChannel) {
     ASSERT_EQ(CLIPPED.size(), inputs.size());
     ASSERT_EQ(COMPRESSED.size(), inputs.size());
 
-    // DUMP_GAMUT=1 prints the knee sweep the figures in CMPolicy.cpp are quoted from, so those
-    // figures can be re-derived rather than trusted. They were quoted once from a Python model
-    // of this shader; this is the shader.
-    if (std::getenv("DUMP_GAMUT")) {
-        for (const float K : {0.95F, 0.97F, 0.98F, 0.99F, 0.995F}) {
-            auto sweep            = settings;
-            sweep.mirrorGamutKnee = K;
-            run(SH_FRAG_SURFACE, SH_FEAT_RGBA | SH_FEAT_CM | SH_FEAT_TONEMAP | SH_FEAT_MIRROR, sweep, inputs);
-            const auto SWEPT = lastMirror();
-            std::fprintf(stderr, "knee = %.4f\n", K);
-            for (size_t i = 0; i < CASES.size(); ++i) {
-                std::fprintf(stderr, "  %-22s clip %4.0f %4.0f %4.0f   comp %4.0f %4.0f %4.0f\n", CASES[i].name, CLIPPED[i].r * 255, CLIPPED[i].g * 255, CLIPPED[i].b * 255,
-                             SWEPT[i].r * 255, SWEPT[i].g * 255, SWEPT[i].b * 255);
-            }
-        }
-    }
-
-    // A third of a code value. Tight enough that the 0.46-against-1.0 collapse is nowhere near
-    // it, loose enough not to trip on the fp32 rounding of a divide and a multiply by the same
-    // peak.
+    // A third of a code value: tight enough to catch a collapse, loose enough not to trip on the
+    // fp32 rounding of a divide and a multiply by the same peak.
     constexpr float TOLERANCE = 1.F / 765.F;
 
     for (size_t i = 0; i < CASES.size(); ++i) {
@@ -894,18 +812,15 @@ TEST_F(ShaderConformance, mirrorGamutCompressionNeverDarkensAnyChannel) {
         EXPECT_GE(COMP.b, CLIP.b - TOLERANCE) << CASES[i].name << ": blue is darker than the clip it replaces (" << COMP.b << " against " << CLIP.b << ")";
 
         // And the same again on the peak channel alone, which is what the eye reads as the
-        // colour's brightness and is the number the disabled version got wrong. Stated
-        // separately from the per-channel check because a future operator could satisfy one
-        // without the other only by moving which channel is the peak - and that would be worth
-        // failing over too.
+        // colour's brightness. Stated separately from the per-channel check because a future
+        // operator could satisfy one without the other only by moving which channel is the peak.
         const float CLIP_PEAK = std::max(CLIP.r, std::max(CLIP.g, CLIP.b));
         const float COMP_PEAK = std::max(COMP.r, std::max(COMP.g, COMP.b));
         EXPECT_GE(COMP_PEAK, CLIP_PEAK - TOLERANCE) << CASES[i].name << ": the capture's peak channel was reduced, " << CLIP_PEAK << " -> " << COMP_PEAK;
     }
 
     // Non-vacuity: the comparison above is satisfied trivially by an operator that does nothing,
-    // so require that the operator actually moved a saturated colour. BT.2020 red at 50 nits
-    // (index 2) is the one the disabled version darkened.
+    // so require that the operator actually moved a saturated colour.
     const float MOVED = std::abs(COMPRESSED[2].g - CLIPPED[2].g) + std::abs(COMPRESSED[2].b - CLIPPED[2].b);
     EXPECT_GT(MOVED, 1.F / 255.F) << "the compression did not move BT.2020 red at all, so this test is vacuous";
 
@@ -924,8 +839,6 @@ TEST_F(ShaderConformance, mirrorGamutCompressionNeverDarkensAnyChannel) {
 // far end of the roll-off's input range, so an unconditional knee costs in-gamut content the
 // most - which is nearly all content, nearly all the time.
 //
-// This is the measurement behind the gate, kept executable so the number in CMPolicy.cpp cannot
-// go stale the way the ones in SURPRISES.md A8 did.
 TEST_F(ShaderConformance, mirrorCompressionIsNotFreeForInGamutContent) {
     // The policy must switch the knee off for a source that fits the destination, and on for one
     // that does not. Both directions, because a gate that is always on and a gate that is always
@@ -933,7 +846,7 @@ TEST_F(ShaderConformance, mirrorCompressionIsNotFreeForInGamutContent) {
     EXPECT_FLOAT_EQ(computeCMSettings(captureInputs(bt709Surface(), bt709WorkBuffer())).mirrorGamutKnee, 1.F)
         << "compression is enabled for a BT.709 source into a BT.709 work buffer, where nothing can fall outside the gamut";
     EXPECT_LT(computeCMSettings(captureInputs(bt2020PQSurface(), bt709WorkBuffer())).mirrorGamutKnee, 1.F)
-        << "compression is disabled for a BT.2020 source into a BT.709 work buffer, where F-33's colours land";
+        << "compression is disabled for a BT.2020 source into a BT.709 work buffer, where out-of-gamut colours land";
 
     // An ordinary SDR desktop: sRGB in, sRGB out, nothing out of gamut anywhere. This is the
     // configuration the gate protects.
@@ -968,19 +881,12 @@ TEST_F(ShaderConformance, mirrorCompressionIsNotFreeForInGamutContent) {
     EXPECT_NEAR(GATED[0].g, 0.F, 2e-4F) << "a plain sRGB red did not survive the capture unchanged";
     EXPECT_NEAR(GATED[0].b, 0.F, 2e-4F) << "a plain sRGB red did not survive the capture unchanged";
 
-    // Ungated, it does not: the cost the gate is avoiding, in the sRGB code values CMPolicy.cpp
-    // quotes. Asserted as a range rather than an exact figure because it is a consequence of the
-    // knee, and the knee is allowed to be retuned.
+    // Ungated, it does not: that is the cost the gate avoids. Asserted as a range rather than an
+    // exact figure because it is a consequence of the knee, and the knee is allowed to be retuned.
     const float LEAK = UNGATED[0].g * 255.F;
 
-    // The (255, 25, 25) in CMPolicy.cpp's justification for the gate. Printed rather than
-    // asserted exactly, for the same reason as above.
-    if (std::getenv("DUMP_GAMUT"))
-        std::fprintf(stderr, "knee %.4f  sRGB red gated %.0f %.0f %.0f  ungated %.1f %.1f %.1f\n", settings.mirrorGamutKnee, GATED[0].r * 255, GATED[0].g * 255, GATED[0].b * 255,
-                     UNGATED[0].r * 255, UNGATED[0].g * 255, UNGATED[0].b * 255);
-
-    EXPECT_GT(LEAK, 5.F) << "an unconditional knee no longer disturbs in-gamut content, so the gate's justification needs rewriting, not just its number";
-    EXPECT_LT(LEAK, 40.F) << "an unconditional knee leaks " << LEAK << " code values into a plain sRGB red, well past what the comment in CMPolicy.cpp claims";
+    EXPECT_GT(LEAK, 5.F) << "an unconditional knee no longer disturbs in-gamut content, so the gate's justification needs rewriting";
+    EXPECT_LT(LEAK, 40.F) << "an unconditional knee leaks " << LEAK << " code values into a plain sRGB red";
 
     // White is unaffected either way - it is achromatic, so there is nothing for the operator to
     // do - which is why the leak above is specifically a *saturated*-colour cost.
@@ -989,15 +895,14 @@ TEST_F(ShaderConformance, mirrorCompressionIsNotFreeForInGamutContent) {
     EXPECT_NEAR(UNGATED[1].b, GATED[1].b, 1e-5F) << "white moved under an unconditional knee";
 }
 
-// The same defect on an SDR output, which is the path SURPRISES.md B5 was about: the HDR route's
-// EETF and limitToPeak change the numbers enough that a test which only ever runs there can pass
-// while the SDR one is broken. A wide-gamut SDR surface - a Display P3 client on an ordinary sRGB
+// The same property on an SDR output: the HDR route's EETF and limitToPeak change the numbers
+// enough that a test which only ever runs there can pass while the SDR one is broken. A wide-gamut SDR surface - a Display P3 client on an ordinary sRGB
 // desktop - takes a different branch through the mirror: SRC_IS_SDR is true, so no tone mapping
 // runs, the range is the source's own rather than the fixed SDR one, and the peak channel can
 // exceed the destination's white instead of being bounded to it.
 TEST_F(ShaderConformance, mirrorSeparatesOutOfGamutPrimariesOnAnSDROutput) {
-    // Display P3 -> BT.709, row-major. Blue is shared exactly between the two spaces (SURPRISES
-    // C4), which is why the third row's first two entries are the only cross terms in it.
+    // Display P3 -> BT.709, row-major. Blue is shared exactly between the two spaces, which is why
+    // the third row's first two entries are the only cross terms in it.
     constexpr std::array<float, 9> P3_TO_BT709 = {
         1.224940F,  -0.224940F, 0.000000F, //
         -0.042057F, 1.042057F,  0.000000F, //
@@ -1017,7 +922,7 @@ TEST_F(ShaderConformance, mirrorSeparatesOutOfGamutPrimariesOnAnSDROutput) {
     // Display P3's red primary, and the *sRGB* red primary carried inside the same P3 surface.
     // Two genuinely different colours, one outside BT.709 and one exactly on its boundary. In
     // linear P3, sRGB red is (0.822462, 0.033194, 0.017083); encoded because the source is
-    // tagged sRGB, never by scaling a code value (SURPRISES.md B1).
+    // tagged sRGB, never by scaling a code value.
     const std::vector<SPixel> INPUTS = {
         {.r = 1.F, .g = 0.F, .b = 0.F, .a = 1.F},
         {.r = sc<float>(srgbFromLinear(0.822462)), .g = sc<float>(srgbFromLinear(0.033194)), .b = sc<float>(srgbFromLinear(0.017083)), .a = 1.F},
@@ -1108,7 +1013,7 @@ TEST_F(ShaderConformance, mirrorHandlesShadowsWithoutCollapsingOrProducingNaN) {
     EXPECT_GT(MIRROR.back().g, MIRROR.front().g + 1.F / 255.F) << "the shadow range collapsed to a single value";
 }
 
-// F-13. A colour matrix applied to PQ code values is not a colour transform.
+// A colour matrix applied to PQ code values is not a colour transform.
 //
 // hyprland-ctm-control-v1's matrix used to be pushed to the connector's KMS CTM property, which
 // multiplies the *encoded* scanout signal - Hyprland never programs a DEGAMMA_LUT. PQ is a
@@ -1140,8 +1045,7 @@ TEST_F(ShaderConformance, clientCTMIsAppliedInLinearLight) {
     const std::vector<double> NITS = {5.0, 50.0, 203.0, 400.0, 1000.0};
 
     // Built per channel from real luminances via pqFromNits. Scaling a PQ *code* by a linear
-    // coefficient is meaningless - PQ is steeply non-linear - and doing it is what invalidated
-    // an earlier suite here; see SURPRISES.md B1.
+    // coefficient is meaningless: PQ is steeply non-linear.
     std::vector<SPixel> inputs;
     for (const double N : NITS) {
         const float CODE = sc<float>(pqFromNits(N));
@@ -1210,7 +1114,7 @@ TEST_F(ShaderConformance, clientCTMIsAppliedInLinearLight) {
 TEST_F(ShaderConformance, clientCTMDoesNotReachTheMirrorCopy) {
     auto settings = hdrSurfaceToWorkBuffer(1000.F, 1000.F);
 
-    // Per channel from real luminances, not a scaled PQ code. See SURPRISES.md B1.
+    // Per channel from real luminances, not a scaled PQ code.
     const std::vector<double> NITS = {5.0, 50.0, 203.0};
 
     std::vector<SPixel>       inputs;
@@ -1253,11 +1157,8 @@ TEST_F(ShaderConformance, clientCTMDoesNotReachTheMirrorCopy) {
 //
 // The encode on the way out subtracts dstTFRange[0], so a matrix applied to the raw nit value
 // makes the whole transform affine: every pixel gains a constant range0 * (M*white - white) /
-// span. For a warming matrix that constant is negative in green and blue, and at the dark end
-// it clamps to zero - a code-8 neutral grey through hyprsunset's live 4000 K matrix came out
-// (8, 2, 0), pure red, where the connector route gives (8, 5, 3). Independently derived: the
-// offset is 0.2/79.8 * (0, -0.340, -0.621) = (0, -0.00085, -0.00156) linear, which swallows
-// everything below roughly code 28.
+// span. For a warming matrix that constant is negative in green and blue, and at the dark end it
+// clamps to zero.
 //
 // Above-black application removes the constant. Dark neutral input must come out with every
 // channel scaled by its own gain - never zeroed, and never tinted harder than the gain says.
@@ -1270,7 +1171,7 @@ TEST_F(ShaderConformance, clientCTMOnAnSDROutputDoesNotCrushDarkGreys) {
     settings.convertMatrix      = IDENTITY_MATRIX;
     settings.targetPrimariesXYZ = BT709_TO_XYZ;
 
-    // hyprsunset's live 4000 K white response, as a diagonal so each channel reads on its own.
+    // A 4000 K night-light white response, as a diagonal so each channel reads on its own.
     constexpr float RGAIN = 1.0F, GGAIN = 0.6604F, BGAIN = 0.3791F;
     settings.clientCTM = {RGAIN, 0.F, 0.F, 0.F, GGAIN, 0.F, 0.F, 0.F, BGAIN};
 
@@ -1291,7 +1192,7 @@ TEST_F(ShaderConformance, clientCTMOnAnSDROutputDoesNotCrushDarkGreys) {
     for (size_t i = 0; i < OUT.size(); ++i) {
         // Above-black application of a diagonal gain g to a grey at above-black light L gives
         // exactly g*L above black, i.e. out_code = (g * in_code^2.2)^(1/2.2) = g^(1/2.2) * code.
-        const double IN = CODES[i] / 255.0;
+        const double IN     = CODES[i] / 255.0;
         const double WANT_G = std::pow(GGAIN * std::pow(IN, 2.2), 1.0 / 2.2);
         const double WANT_B = std::pow(BGAIN * std::pow(IN, 2.2), 1.0 / 2.2);
 
@@ -1310,15 +1211,13 @@ TEST_F(ShaderConformance, clientCTMOnAnSDROutputDoesNotCrushDarkGreys) {
     }
 }
 
-// F-34: the capture must be source-blind. Two surfaces emitting the same light - one an SDR
-// gamma-2.2 surface, one a PQ one - must produce the same mirror pixel, because the anchor
-// curve is the output's, not the source's. Before this, each source got a private curve and
-// the two crossed on hardware: 81 cd/m2 captured as 170 through one surface and 186 through
-// the other, while 203 captured as 255 and 212.
+// The capture must be source-blind. Two surfaces emitting the same light - one an SDR gamma-2.2
+// surface, one a PQ one - must produce the same mirror pixel, because the anchor curve is the
+// output's, not the source's.
 TEST_F(ShaderConformance, mirrorCapturesEqualLightEquallyAcrossSources) {
     // The output: HDR, reference 203, with headroom. Same anchor for both invocations - the
-    // policy test in CMPolicyAnchor.cpp pins that computeCMSettings() derives it from the
-    // destination alone.
+    // policy test in tests/helpers/cm/CMPolicyAnchor.cpp pins that computeCMSettings() derives it
+    // from the destination alone.
     const std::array<float, 2> ANCHOR = {203.F, 0.835528F};
 
     // Real luminances both surfaces can emit, spanning the linear region and into the knee.
@@ -1342,9 +1241,9 @@ TEST_F(ShaderConformance, mirrorCapturesEqualLightEquallyAcrossSources) {
     }
 
     // Surface B: PQ, absolute, same light.
-    auto pq               = sdr;
-    pq.sourceTF           = TF_PQ;
-    pq.srcTFRange         = {0.005F, 10000.F};
+    auto pq       = sdr;
+    pq.sourceTF   = TF_PQ;
+    pq.srcTFRange = {0.005F, 10000.F};
 
     std::vector<SPixel> pqIn;
     for (const double N : NITS) {

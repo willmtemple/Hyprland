@@ -57,6 +57,10 @@ static bool       initEGL() {
     return eglMakeCurrent(g_display, EGL_NO_SURFACE, EGL_NO_SURFACE, g_context);
 }
 
+const std::vector<SPixel>& CGLTestFixture::lastMirror() const {
+    return m_lastMirror;
+}
+
 bool CGLTestFixture::available() {
     static const bool AVAILABLE = initEGL();
     return AVAILABLE;
@@ -235,8 +239,7 @@ static void setUniform4f(GLuint program, const char* name, const std::array<floa
 }
 
 // Uploads a row-major 3x3 the same way CHyprOpenGLImpl::passCMUniforms does, so the tests see
-// the same orientation the renderer produces. Getting this wrong is precisely the class of bug
-// F-01 was, so it deliberately reuses the renderer's convention rather than inventing one.
+// the same orientation the renderer produces.
 static void setUniformMat3(GLuint program, const char* name, const std::array<float, 9>& rowMajor) {
     const auto LOC = glGetUniformLocation(program, name);
     if (LOC < 0)

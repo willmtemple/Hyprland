@@ -18,20 +18,19 @@ class CHyprlandCTMControlResource {
     void block();
 
   private:
-    void                                    storeCTM(wl_resource* output, const std::array<float, 9>& mat, bool linearBT709);
+    void                             storeCTM(wl_resource* output, const std::array<float, 9>& mat, bool linearBT709);
 
-    UP<CHyprlandCtmControlManagerV1>        m_resource;
+    UP<CHyprlandCtmControlManagerV1> m_resource;
 
     // The matrix and which request delivered it. set_ctm_for_output_precise (v3) defines its
-    // elements as linear light in BT.709; the original request predates any statement of what
-    // its elements mean, and every client that used it calibrated against the connector route,
-    // so those matrices must keep that route and that meaning forever.
+    // elements as linear light in BT.709; the original request states no space, and every client
+    // of it calibrated against the connector route, so those matrices must keep that route.
     struct SStoredCTM {
-        Mat3x3 mat;
+        Mat3x3 mat         = Mat3x3::identity();
         bool   linearBT709 = false;
     };
     std::unordered_map<std::string, SStoredCTM> m_ctms;
-    bool                                    m_blocked = false;
+    bool                                        m_blocked = false;
 };
 
 class CHyprlandCTMControlProtocol : public IWaylandProtocol {
@@ -54,7 +53,7 @@ class CHyprlandCTMControlProtocol : public IWaylandProtocol {
     struct SCTMData {
         SCTMData();
         Mat3x3            ctmFrom = Mat3x3::identity(), ctmTo = Mat3x3::identity();
-        bool   linearBT709 = false;
+        bool              linearBT709 = false;
         PHLANIMVAR<float> progress;
     };
     std::map<PHLMONITORREF, UP<SCTMData>> m_ctmDatas;

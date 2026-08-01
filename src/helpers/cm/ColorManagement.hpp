@@ -243,10 +243,8 @@ namespace NColorManagement {
                 return min == l2.min && max == l2.max && reference == l2.reference;
             }
         } luminances;
-        // Whether the client actually declared luminances, as opposed to us filling them in from
-        // the transfer function. A PQ description that never had them set carries max = 10000,
-        // which is the ceiling of the encoding rather than anything about the content, and tone
-        // mapping must not treat the two cases alike. See sourcePeakLuminance().
+        // Whether the client called set_luminances. An unset PQ description carries max = 10000,
+        // the encoding ceiling, not the content's peak. See sourcePeakLuminance().
         bool luminancesExplicit = false;
         struct SPCMasteringLuminances {
             float    min = 0;

@@ -85,20 +85,20 @@ namespace Render {
         SP<IFramebuffer>          mainFB    = nullptr; // main to render to
         // Whether this frame's capture copy is being written by the mirror render target. Decided
         // once in begin() and consumed in end(); re-evaluating there could disagree mid-frame.
-        bool                      mirrorRodeThisFrame = false;
-        SP<IFramebuffer>          outFB     = nullptr; // out to render to (if offloaded, etc)
+        bool             mirrorRodeThisFrame = false;
+        SP<IFramebuffer> outFB               = nullptr; // out to render to (if offloaded, etc)
 
-        CRegion                   damage;
-        CRegion                   finalDamage; // damage used for final off -> main
+        CRegion          damage;
+        CRegion          finalDamage; // damage used for final off -> main
 
-        SRenderModifData          renderModif;
-        float                     mouseZoomFactor    = 1.f;
-        bool                      mouseZoomUseMouse  = true; // true by default
-        bool                      useNearestNeighbor = false;
-        bool                      blockScreenShader  = false;
+        SRenderModifData renderModif;
+        float            mouseZoomFactor    = 1.f;
+        bool             mouseZoomUseMouse  = true; // true by default
+        bool             useNearestNeighbor = false;
+        bool             blockScreenShader  = false;
 
-        Vector2D                  primarySurfaceUVTopLeft     = Vector2D(-1, -1);
-        Vector2D                  primarySurfaceUVBottomRight = Vector2D(-1, -1);
+        Vector2D         primarySurfaceUVTopLeft     = Vector2D(-1, -1);
+        Vector2D         primarySurfaceUVBottomRight = Vector2D(-1, -1);
 
         // TODO remove and pass directly
         CBox                   clipBox = {}; // scaled coordinates
@@ -133,8 +133,7 @@ namespace Render {
         std::array<float, 4> eetfParams = {0.F, 1.F, 0.F, 1.F};
         // The capture copy's anchor: the output's reference white in cd/m2 and the fraction of
         // the capture range it lands at (the roll-off knee). Derived from the output alone,
-        // identical for every surface - per-source curves are what made equal light capture
-        // unequally (F-34).
+        // identical for every surface - per-source curves make equal light capture unequally.
         std::array<float, 2> mirrorAnchor = {80.F, 1.F};
         // Where gamut compression starts for the capture copy, as a fraction of the distance to
         // the gamut boundary. 1.0 disables it, which is the case whenever the source primaries
@@ -145,12 +144,10 @@ namespace Render {
         float sdrBrightnessMultiplier = 1.0;
 
         // hyprland-ctm-control-v1's matrix, to be applied in linear light by the shader instead
-        // of by the connector's KMS CTM property - see F-13 and CMonitor::appliesClientCTMInShader.
+        // of by the connector's KMS CTM property - see CMonitor::appliesClientCTMInShader.
         //
-        // Not filled in by computeCMSettings(): unlike everything above it, this does not follow
-        // from the source and destination image descriptions, and getCMSettings() caches its
-        // results keyed on those alone. It is set at the final monitor CM pass, on the returned
-        // copy, so a client changing its matrix cannot be served a stale cache entry.
+        // Not filled in by computeCMSettings(): getCMSettings() caches on the two description ids,
+        // and this is not a function of them.
         bool                                 needsClientCTM = false;
         std::array<std::array<double, 3>, 3> clientCTM      = {{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
     };

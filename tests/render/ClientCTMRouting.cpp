@@ -13,48 +13,27 @@ using namespace Render::GL;
 // multiplies light, and they give different colours.
 //
 // The decision is spread over three call sites in two files, none of which a test can construct
-// the world for: CMonitor::appliesClientCTMInShader() needs a monitor, a config manager and a GL
-// context; CHyprOpenGLImpl::end() and renderToFBInternal() need all of that plus a bound
-// framebuffer. Before this file the three files holding them were executed by 0.00% of the suite,
-// and reverting the routing left 312/312 green (SURPRISES.md B6).
-//
-// So the decisions were lifted out into pure functions and these tests drive those. What that
-// buys and what it does not:
-//
-//   * it does buy the whole state machine - every branch, and the combinations across the three
-//     sites that no single site can see;
-//   * it does not buy the state-gathering in the callers. If appliesClientCTMInShader() reads the
-//     wrong monitor flag into SClientCTMRouting, nothing here notices. Those lines are six field
-//     initialisers and they remain uncovered.
+// the world for. These tests drive the pure functions those call sites delegate to; the
+// state-gathering in the callers is not covered here.
 
-// ------------------------------------------------------------------------------------------
 // Which route owns the matrix.
-// ------------------------------------------------------------------------------------------
 
-namespace {
-    // A working configuration on an ordinary SDR output: a client is holding a matrix, colour
-    // management is on and supported, no fullscreen connector conversion, no ICC profile.
-    SClientCTMRouting liveClientMatrix() {
-        return {
-            .matrixIsIdentity = false,
-            .linearSemantics  = true,
-            .cmEnabled        = true,
-            .cmSupported      = true,
-            .noShaderCM       = false,
-            .iccProfile       = false,
-        };
-    }
+// A working configuration on an ordinary SDR output: a client is holding a matrix, colour
+// management is on and supported, no fullscreen connector conversion, no ICC profile.
+static SClientCTMRouting liveClientMatrix() {
+    return {
+        .matrixIsIdentity = false,
+        .linearSemantics  = true,
+        .cmEnabled        = true,
+        .cmSupported      = true,
+        .noShaderCM       = false,
+        .iccProfile       = false,
+    };
 }
 
-// The change this file exists for. There is no inHDR() input any more, and there is no test for
-// whether a colour management pass would otherwise run: an SDR output with nothing to convert
-// still gets the matrix in the shader, and chooseFinalBlit() below is what makes that pass exist.
-//
-// Reinstating either of the two removed conditions makes this fail. With `if (!inHDR()) return
-// false;` back, an SDR monitor answers false and keeps the connector route that delivers ~2650 K
-// for a 4000 K request. With the old final line `return workBufferImageDescription()->needsCM(...)`
-// back, an SDR output answers false for the same reason - the work buffer *is* the monitor's
-// description there, so needsCM() is false.
+// There is no HDR input and no test for whether a colour management pass would otherwise run: an
+// SDR output with nothing to convert still gets the matrix in the shader, and chooseFinalBlit()
+// below is what makes that pass exist.
 TEST(ClientCTMRouting, theShaderOwnsTheMatrixOnAnOrdinarySDROutput) {
     EXPECT_TRUE(clientCTMBelongsInShader(liveClientMatrix()));
 }
@@ -107,9 +86,7 @@ TEST(ClientCTMRouting, theConnectorKeepsItUnderAnICCProfile) {
 }
 
 TEST(ClientCTMRouting, everyRefusalOutranksALiveMatrix) {
-    // Exhaustive over the four refusal flags, since any one of them alone must win. Cheap to do
-    // properly and it is the shape of bug - one condition moved below another - that reading the
-    // function does not catch.
+    // Exhaustive over the four refusal flags, since any one of them alone must win.
     for (int mask = 1; mask < 16; ++mask) {
         auto routing             = liveClientMatrix();
         routing.matrixIsIdentity = (mask & 1) != 0;
@@ -121,9 +98,7 @@ TEST(ClientCTMRouting, everyRefusalOutranksALiveMatrix) {
     }
 }
 
-// ------------------------------------------------------------------------------------------
 // Making a pass exist for it to land in.
-// ------------------------------------------------------------------------------------------
 
 // This is the half the previous attempt got wrong and the half no HDR test can reach. On an HDR
 // output the work buffer is linear and the monitor is PQ, so the descriptions differ, a colour
@@ -146,9 +121,8 @@ TEST(ClientCTMRouting, anSDROutputWithNothingToConvertStillGetsAPass) {
 }
 
 TEST(ClientCTMRouting, anIdleSDROutputStillTakesTheStraightBlit) {
-    // The cost of the change, stated as a test: with no client matrix an SDR output must keep the
-    // blit it had. If this fails, every SDR desktop pays for a full-screen decode/encode it does
-    // not need.
+    // With no client matrix an SDR output must keep the blit it had, or every SDR desktop pays for
+    // a full-screen decode/encode it does not need.
     const auto BLIT = chooseFinalBlit({
         .descriptionsDiffer   = false,
         .appliesClientCTM     = false,
@@ -223,24 +197,20 @@ TEST(ClientCTMRouting, aCaptureBufferNeverGetsTheClientMatrix) {
     }
 }
 
-// ------------------------------------------------------------------------------------------
 // What one draw call then does about it.
-// ------------------------------------------------------------------------------------------
 
-namespace {
-    // The final work-buffer-to-monitor pass on an SDR output that has nothing to convert, marked
-    // by end() as the owner of the client matrix.
-    SColorPassInputs forcedFinalPass() {
-        return {
-            .cmEnabled               = true,
-            .cmSupported             = true,
-            .monitorDoesNoShaderCM   = false,
-            .descriptionsNeedCM      = false,
-            .finalMonitorCM          = true,
-            .forceCM                 = true,
-            .monitorAppliesClientCTM = true,
-        };
-    }
+// The final work-buffer-to-monitor pass on an SDR output that has nothing to convert, marked
+// by end() as the owner of the client matrix.
+static SColorPassInputs forcedFinalPass() {
+    return {
+        .cmEnabled               = true,
+        .cmSupported             = true,
+        .monitorDoesNoShaderCM   = false,
+        .descriptionsNeedCM      = false,
+        .finalMonitorCM          = true,
+        .forceCM                 = true,
+        .monitorAppliesClientCTM = true,
+    };
 }
 
 TEST(ClientCTMRouting, aForcedFinalPassColourManagesAndTints) {
@@ -308,12 +278,9 @@ TEST(ClientCTMRouting, colourManagementBeingOffOutranksEverything) {
     }
 }
 
-// ------------------------------------------------------------------------------------------
 // The short-circuit that would have swallowed the whole thing.
-// ------------------------------------------------------------------------------------------
 
-// SURPRISES.md C8's second half, and the reason "just delete the inHDR() check" was worse than a
-// no-op. renderTextureInternal() has a fast path for "this texture is already in the monitor's
+// renderTextureInternal() has a fast path for "this texture is already in the monitor's
 // image description, so run the screen shader and blit" - which skips renderToFBInternal() and
 // with it every scrap of colour management. The ids are equal on an SDR output and never equal on
 // an HDR one, because needsCM() and id-equality are mutually exclusive. So this branch is
@@ -333,41 +300,36 @@ TEST(ClientCTMRouting, theShortCircuitStillFiresWhenThereIsNothingToDo) {
     EXPECT_FALSE(blitsStraightToOutput(true, false, false)) << "the texture is not in the monitor's image description";
 }
 
-// ------------------------------------------------------------------------------------------
 // Saying out loud what the shader route cannot cover.
-// ------------------------------------------------------------------------------------------
 
 // Moving the matrix off the connector moves it off everything the connector covered that the
-// compositor does not draw. None of these can be fixed from the renderer, and AGENTS.md forbids
-// changing what an existing option does silently, so handleFullscreenSettings() logs whichever
-// of them apply. These tests pin the wording to the conditions rather than the prose.
+// compositor does not draw. None of these can be fixed from the renderer, so
+// handleFullscreenSettings() logs whichever of them apply. These tests pin the wording to the
+// conditions rather than the prose.
 TEST(ClientCTMRouting, nothingIsSaidWhenNothingIsAffected) {
     EXPECT_EQ(describeShaderCTMCaveats({}), "");
 }
 
 TEST(ClientCTMRouting, eachCaveatIsNamedWithTheOptionThatCausesIt) {
-    // R1: direct scanout bypasses the compositor entirely, so a scanned-out fullscreen surface
+    // Direct scanout bypasses the compositor entirely, so a scanned-out fullscreen surface
     // gets no tint. The connector used to apply it.
     EXPECT_NE(describeShaderCTMCaveats({.scanout = SCANOUT_CAVEAT_ENABLED}).find("render:direct_scanout = enable"), std::string::npos);
 
-    // R2: the other direction of the same trade - scanout is given up so the tint survives.
+    // The other direction of the same trade - scanout is given up so the tint survives.
     EXPECT_NE(describeShaderCTMCaveats({.scanout = SCANOUT_CAVEAT_AUTO}).find("render:direct_scanout = auto"), std::string::npos);
 
-    // R3: the KMS CTM was a CRTC property applied after plane blending, so it reached the cursor
+    // The KMS CTM was a CRTC property applied after plane blending, so it reached the cursor
     // plane. A shader cannot: the cursor buffer never enters end().
     EXPECT_NE(describeShaderCTMCaveats({.hardwareCursor = true}).find("cursor"), std::string::npos);
 
-    // R4: the screen shader now runs downstream of the tint instead of upstream of it.
+    // The screen shader now runs downstream of the tint instead of upstream of it.
     EXPECT_NE(describeShaderCTMCaveats({.screenShader = true}).find("decoration:screen_shader"), std::string::npos);
 }
 
 TEST(ClientCTMRouting, theTwoScanoutModesAreNeverBothReported) {
     // The two are one option's values and pull in opposite directions, so a message naming both
-    // would be wrong whichever one is set. This began as an assertion that the function guarded
-    // against it, and it failed - correctly. The field was two independent booleans and the
-    // function faithfully reported whatever it was handed, with the invariant living only in the
-    // caller's ternary. It is an enum now, so the state cannot be built and what is left to check
-    // is that each value produces exactly one of the two sentences, and that disable produces none.
+    // would be wrong whichever one is set. The field is an enum, so that state cannot be built;
+    // what is left is that each value produces exactly one sentence and disable produces none.
     EXPECT_EQ(describeShaderCTMCaveats({.scanout = SCANOUT_CAVEAT_NONE}), "");
 
     for (const auto MODE : {SCANOUT_CAVEAT_ENABLED, SCANOUT_CAVEAT_AUTO}) {
@@ -378,8 +340,7 @@ TEST(ClientCTMRouting, theTwoScanoutModesAreNeverBothReported) {
 }
 
 TEST(ClientCTMRouting, everyApplicableCaveatIsReported) {
-    // A user with all of them set has to be told all of them; reporting only the first would be
-    // the same silent-change failure in a smaller costume.
+    // A user with all of them set has to be told all of them.
     const auto ALL = describeShaderCTMCaveats({
         .scanout        = SCANOUT_CAVEAT_ENABLED,
         .hardwareCursor = true,
@@ -392,46 +353,41 @@ TEST(ClientCTMRouting, everyApplicableCaveatIsReported) {
     EXPECT_EQ(std::count(ALL.begin(), ALL.end(), ';'), 2) << "expected three caveats separated by two semicolons: " << ALL;
 }
 
-// ------------------------------------------------------------------------------------------
 // The three sites together.
-// ------------------------------------------------------------------------------------------
 
-// Each function above is correct in isolation and the bug this change exists to fix lives between
-// them: the predicate says "shader", the connector is released on the strength of that, and then
-// the pass does not run or gets short-circuited away. These walk the whole chain for the two
-// output shapes on this machine, and the SDR one is the case that was broken.
-namespace {
-    // Follows one frame from the routing decision to whether the matrix reaches the shader.
-    bool matrixReachesTheShader(bool descriptionsDiffer, bool descriptionIdsMatch, bool hasScreenShader) {
-        const bool SHADER_ROUTE = clientCTMBelongsInShader(liveClientMatrix());
-        if (!SHADER_ROUTE)
-            return false; // the connector keeps it; not this route's problem
+// Each function above is correct in isolation, and a failure can still live between them: the
+// predicate says "shader", the connector is released on the strength of that, and then the pass
+// does not run or gets short-circuited away. These walk the whole chain.
+// Follows one frame from the routing decision to whether the matrix reaches the shader.
+static bool matrixReachesTheShader(bool descriptionsDiffer, bool descriptionIdsMatch, bool hasScreenShader) {
+    const bool SHADER_ROUTE = clientCTMBelongsInShader(liveClientMatrix());
+    if (!SHADER_ROUTE)
+        return false; // the connector keeps it; not this route's problem
 
-        const auto BLIT = chooseFinalBlit({
-            .descriptionsDiffer   = descriptionsDiffer,
-            .appliesClientCTM     = SHADER_ROUTE,
-            .hasFinalScreenShader = hasScreenShader,
-            .normalRenderMode     = true,
-        });
+    const auto BLIT = chooseFinalBlit({
+        .descriptionsDiffer   = descriptionsDiffer,
+        .appliesClientCTM     = SHADER_ROUTE,
+        .hasFinalScreenShader = hasScreenShader,
+        .normalRenderMode     = true,
+    });
 
-        if (BLIT.route == FINAL_BLIT_PRIMITIVE)
-            return false; // blitted straight out, no shader ran
+    if (BLIT.route == FINAL_BLIT_PRIMITIVE)
+        return false; // blitted straight out, no shader ran
 
-        // renderTextureInternal() for the pass end() marked.
-        if (blitsStraightToOutput(/* applyFinalShader */ true, BLIT.forceCM, descriptionIdsMatch))
-            return false; // diverted to the screen-shader blit, which does no colour management
+    // renderTextureInternal() for the pass end() marked.
+    if (blitsStraightToOutput(/* applyFinalShader */ true, BLIT.forceCM, descriptionIdsMatch))
+        return false; // diverted to the screen-shader blit, which does no colour management
 
-        return chooseColorPass({
-                                   .cmEnabled               = true,
-                                   .cmSupported             = true,
-                                   .monitorDoesNoShaderCM   = false,
-                                   .descriptionsNeedCM      = descriptionsDiffer,
-                                   .finalMonitorCM          = true,
-                                   .forceCM                 = BLIT.forceCM,
-                                   .monitorAppliesClientCTM = SHADER_ROUTE,
-                               })
-            .applyClientCTM;
-    }
+    return chooseColorPass({
+                               .cmEnabled               = true,
+                               .cmSupported             = true,
+                               .monitorDoesNoShaderCM   = false,
+                               .descriptionsNeedCM      = descriptionsDiffer,
+                               .finalMonitorCM          = true,
+                               .forceCM                 = BLIT.forceCM,
+                               .monitorAppliesClientCTM = SHADER_ROUTE,
+                           })
+        .applyClientCTM;
 }
 
 TEST(ClientCTMRouting, theMatrixSurvivesTheWholeChainOnAnSDROutput) {
@@ -448,14 +404,10 @@ TEST(ClientCTMRouting, theMatrixSurvivesTheWholeChainOnAnHDROutput) {
     EXPECT_TRUE(matrixReachesTheShader(true, false, /* hasScreenShader */ true));
 }
 
-// ------------------------------------------------------------------------------------------
-// Which producer assembles the capture copy (F-36).
-// ------------------------------------------------------------------------------------------
+// Which producer assembles the capture copy.
 
-// The defect this section exists for: an HDR output at fully-default SDR settings took the
-// end-of-frame copy, which anchors reference white at 255 instead of the shader fork's 235.
-// The selector chose by "are SDR overrides active" - a criterion unrelated to what actually
-// invalidates the shortcut, which is the anchor not being the identity ramp.
+// What invalidates the end-of-frame shortcut is the capture anchor not being the identity ramp,
+// which is a property of the output's headroom alone - not of whether SDR overrides are active.
 TEST(MirrorProducer, headroomAloneForcesTheFrameRidingMirror) {
     EXPECT_TRUE(mirrorRidesTheFrame({
         .captureActive   = true,

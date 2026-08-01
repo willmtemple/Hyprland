@@ -52,7 +52,6 @@ namespace Config {
 
 namespace Render::GL {
 
-    // ---------------------------------------------------------------------------------------
     // Where a client's colour matrix is applied.
     //
     // hyprland-ctm-control-v1 hands the compositor one 3x3 matrix per output. There are exactly
@@ -61,56 +60,39 @@ namespace Render::GL {
     //   * the connector's KMS CTM property, which multiplies the *encoded* scanout signal, and
     //   * the colour management shader, which multiplies light.
     //
-    // Exactly one of them may carry it, or the matrix is applied twice. The choice is spread
-    // over three files - CMonitor::appliesClientCTMInShader() decides, handleFullscreenSettings()
-    // programs the connector on the strength of that decision, and end() has to make a shader
-    // pass exist for it to land in - so the decisions themselves live here, free of monitor, GL
-    // and config state, where they can be tested. The callers gather the state and act on the
-    // answer; these functions only answer.
-    //
-    // The reason this is worth separating out: on a plain SDR output the final colour management
-    // pass does not otherwise run at all (the work buffer already carries the monitor's own image
-    // description, so there is nothing to convert), and the short-circuit in renderTextureInternal
-    // skips renderToFBInternal entirely for the same reason. Getting either wrong does not tint
-    // the screen slightly incorrectly - it turns night light off while the connector sits at
-    // identity. See SURPRISES.md C8.
-    // ---------------------------------------------------------------------------------------
+    // Exactly one of them may carry it, or the matrix is applied twice. CMonitor::
+    // appliesClientCTMInShader() decides, handleFullscreenSettings() programs the connector on the
+    // strength of that decision, and end() makes a shader pass exist for the matrix to land in.
 
     struct SClientCTMRouting {
-        bool matrixIsIdentity = true;  // no client matrix, or one that does nothing
+        bool matrixIsIdentity = true; // no client matrix, or one that does nothing
         // set_ctm_for_output_precise declares its elements linear light in BT.709, which is the
         // only thing the shader route can correctly apply. A matrix from the original request
         // has no defined space and its clients calibrated against the connector, so it keeps the
         // connector no matter what else is true.
-        bool linearSemantics  = false;
-        bool cmEnabled        = false; // render:cm_enabled
-        bool cmSupported      = false; // the colour management shaders compiled
-        bool noShaderCM       = false; // CMonitor::m_noShaderCTM: the connector carries a conversion
-        bool iccProfile       = false; // the output's conversion is a 3D LUT, with no linear stage
+        bool linearSemantics = false;
+        bool cmEnabled       = false; // render:cm_enabled
+        bool cmSupported     = false; // the colour management shaders compiled
+        bool noShaderCM      = false; // CMonitor::m_noShaderCTM: the connector carries a conversion
+        bool iccProfile      = false; // the output's conversion is a 3D LUT, with no linear stage
     };
 
     // True when the shader owns the matrix and the connector must be left at identity.
     bool clientCTMBelongsInShader(const SClientCTMRouting& routing);
 
-    // ---------------------------------------------------------------------------------------
-    // Which producer assembles the capture copy. Two exist: the mirror texture riding the
-    // frame as a second render target, written by the anchored USE_MIRROR shader fork, and
-    // saveBufferForMirror()'s end-of-frame render of the work buffer through the ordinary CM
-    // path. The copy is only equivalent when the capture anchor is the identity ramp; on an
-    // output with headroom the anchored encode always differs from a plain conversion, and
-    // taking the shortcut there shipped reference white at 255 instead of 235 (F-36). The
-    // selector went untested while both producers were: the shader was proven right and the
-    // code deciding whether it runs was not, which is the dead-code-conjugation failure one
-    // level up.
-    // ---------------------------------------------------------------------------------------
+    // Which producer assembles the capture copy. Two exist: the mirror texture riding the frame as
+    // a second render target, written by the anchored USE_MIRROR shader fork, and
+    // saveBufferForMirror()'s end-of-frame render of the work buffer through the ordinary CM path.
+    // The two are only equivalent when the capture anchor is the identity ramp; on an output with
+    // headroom the anchored encode always differs from a plain conversion.
 
     struct SMirrorProducer {
-        bool forcedOn         = false; // render:keep_unmodified_copy == 1
-        bool eagerMode        = false; // render:keep_unmodified_copy == 2
-        bool captureActive    = false; // a screenshare/mirror consumer exists
-        bool captureHeadroom  = false; // the capture anchor is not the identity ramp
-        bool sdrModsActive    = false; // sdrbrightness/saturation/luminance overrides in effect
-        bool hdrTransfer      = false; // output TF is PQ or HLG (the mods path's precondition)
+        bool forcedOn        = false; // render:keep_unmodified_copy == 1
+        bool eagerMode       = false; // render:keep_unmodified_copy == 2
+        bool captureActive   = false; // a screenshare/mirror consumer exists
+        bool captureHeadroom = false; // the capture anchor is not the identity ramp
+        bool sdrModsActive   = false; // sdrbrightness/saturation/luminance overrides in effect
+        bool hdrTransfer     = false; // output TF is PQ or HLG (the mods path's precondition)
     };
 
     // True: the mirror rides the frame (MRT, anchored). False: the end-of-frame copy is
@@ -163,17 +145,16 @@ namespace Render::GL {
     // of colour management, which is correct only when there is nothing left to do.
     bool blitsStraightToOutput(bool applyFinalShader, bool forceCM, bool descriptionIdsMatch);
 
-    // render:direct_scanout's two non-disabled values pull in opposite directions once the shader
-    // owns the matrix, and they are one option, so they are one field: two independent booleans
-    // would admit a state the caller cannot produce and a message that names both.
+    // The two non-disabled values of render:direct_scanout pull in opposite directions; one
+    // option, one field.
     enum eScanoutCaveat : uint8_t {
         SCANOUT_CAVEAT_NONE = 0, // = disable, so nothing bypasses the compositor
         SCANOUT_CAVEAT_ENABLED,  // = enable: scanout wins and a scanned-out surface loses the tint
         SCANOUT_CAVEAT_AUTO,     // = auto: the tint wins and scanout is given up while it is set
     };
 
-    // Things the shader route cannot cover that the connector's CTM did. Each is a real change
-    // to what an existing option does, so each has to be said out loud rather than discovered.
+    // Things the shader route cannot cover that the connector's CTM did. Each is a real change to
+    // what an existing option does.
     struct SShaderCTMCaveats {
         eScanoutCaveat scanout        = SCANOUT_CAVEAT_NONE;
         bool           hardwareCursor = false; // the cursor is on a plane the compositor does not draw
@@ -433,12 +414,8 @@ namespace Render::GL {
 
         eEGLContextVersion m_eglContextVersion = EGL_CONTEXT_GLES_3_2;
 
-        // Whether the colour management shaders were built. Read outside the renderer by
-        // CMonitor::appliesClientCTMInShader(), which has to know whether a CM pass exists at all
-        // before it can hand the client CTM to it.
-        bool cmSupported() const {
-            return m_cmSupported;
-        }
+        // Whether the colour management shaders were built.
+        bool cmSupported() const;
 
         enum eCachedCapStatus : uint8_t {
             CAP_STATUS_BLEND = 0,

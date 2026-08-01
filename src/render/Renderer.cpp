@@ -1900,7 +1900,7 @@ SCMSettings IHyprRenderer::getCMSettings(const NColorManagement::PImageDescripti
     }
 
     // Gather what the policy needs from the renderer, the monitor and the config, then let it
-    // decide. Everything below this point is lookup; the decisions live in computeCMSettings.
+    // decide.
     const bool IS_SURFACE = shouldUseSurface && m_renderData.surface.valid();
 
     const auto result = NColorManagement::computeCMSettings({
@@ -2243,9 +2243,8 @@ static hdr_output_metadata       createHDRMetadata(SImageDescription settings, P
         default: return NO_HDR_METADATA; // empty metadata for SDR
     }
 
-    // Takes a double: the callers pass expressions like luminances.min * 10000, and narrowing to
-    // an integer before rounding turned 0.005 cd/m2 into 49 rather than 50. Clamped because the
-    // infoframe fields are 16 bit and a monitor rule can name a larger luminance than that.
+    // Takes a double so rounding happens before narrowing. Clamped: the infoframe fields are 16
+    // bit and a monitor rule can name a larger luminance.
     const auto toNits  = [](double value) { return sc<uint16_t>(std::clamp(std::round(value), 0.0, sc<double>(UINT16_MAX))); };
     const auto to16Bit = [](float value) { return sc<uint16_t>(std::round(value * 50000)); };
 
@@ -2369,9 +2368,7 @@ void IHyprRenderer::handleFullscreenSettings(PHLMONITOR pMonitor) {
 
             // Re-send whenever the content differs, not only when entering or leaving HDR. A
             // monitor rule reload can change max_luminance, the mastering primaries or maxCLL
-            // while the monitor stays in HDR; gating on the transition alone left the display
-            // running with whatever metadata it was handed when HDR was first turned on, so
-            // those options silently did nothing until the next HDR on/off cycle.
+            // while the monitor stays in HDR.
             const auto WANTED = wantHDR ? createHDRMetadata(pMonitor->m_imageDescription->value(), pMonitor) : NO_HDR_METADATA;
             if (ENTERING_OR_LEAVING || !hdrMetadataEqual(WANTED, pMonitor->m_output->state->state().hdrMetadata)) {
                 Log::logger->log(Log::INFO, wantHDR ? "[CM] Updating HDR metadata from monitor" : "[CM] Restoring SDR mode");
@@ -2452,19 +2449,13 @@ void IHyprRenderer::handleFullscreenSettings(PHLMONITOR pMonitor) {
     if (!pMonitor->m_noShaderCTM) {
         // When the colour management shader applies the client's matrix, the connector has to
         // stay neutral or it would be applied twice - once in linear light and once again on the
-        // encoded signal. See F-13 and CMonitor::appliesClientCTMInShader().
+        // encoded signal. See CMonitor::appliesClientCTMInShader().
         const bool   SHADER_ROUTE = pMonitor->appliesClientCTMInShader();
         const Mat3x3 WANTED       = SHADER_ROUTE ? Mat3x3::identity() : pMonitor->m_ctm;
 
-        // Taking the matrix off the connector takes it off everything the connector covered that
-        // the compositor does not draw. Each of those is a change in what an existing option does
-        // while its value is unchanged, so say it rather than let it be discovered - AGENTS.md
-        // forbids changing an option's behaviour silently, and none of these can be fixed from
-        // here.
-        //
-        // This runs on every commit, so the caveats are compared as four flags and the sentence is
-        // only built when they change. Leaving the shader route forgets them, so plugging night
-        // light back in says it again.
+        // Taking the matrix off the connector takes it off the cursor plane, direct scanout and
+        // the screen shader. Warn once per (monitor, caveat set); reset when the shader route is
+        // left.
         if (!SHADER_ROUTE)
             pMonitor->m_saidCTMCaveats = 0;
         else {
