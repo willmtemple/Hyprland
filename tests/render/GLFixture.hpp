@@ -29,8 +29,6 @@ namespace Render::Test {
         std::array<float, 2> dstTFRange{0.F, 1.F};
         std::array<float, 9> convertMatrix{1, 0, 0, 0, 1, 0, 0, 0, 1};
         std::array<float, 9> targetPrimariesXYZ{1, 0, 0, 0, 1, 0, 0, 0, 1};
-        float                srcRefLuminance = 0.F;
-        float                dstRefLuminance = 0.F;
         float                maxLuminance    = 0.F;
         float                dstMaxLuminance = 0.F;
         // srcBlack, srcPeak, dstBlack, dstPeak as PQ code values. Defaults to the full range so a

@@ -152,6 +152,8 @@ namespace Monitor {
         // by hyprctl cm; written only at the upload site in OpenGL.cpp so the diagnostic reports
         // what happened rather than what should have.
         Mat3x3 m_lastShaderClientCTM = Mat3x3::identity();
+        // Which caveat sentence was last logged for a shader-routed matrix; 0 = none said.
+        uint8_t m_saidCTMCaveats = 0;
         bool   m_ctmUpdated = false;
 
         // for tearing

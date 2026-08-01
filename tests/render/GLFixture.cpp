@@ -285,8 +285,6 @@ std::vector<SPixel> CGLTestFixture::run(ePreparedFragmentShader frag, ShaderFeat
     setUniformMat3(PROGRAM, "convertMatrix", settings.convertMatrix);
     setUniformMat3(PROGRAM, "targetPrimariesXYZ", settings.targetPrimariesXYZ);
     setUniformMat3(PROGRAM, "clientCTM", settings.clientCTM);
-    setUniform1f(PROGRAM, "srcRefLuminance", settings.srcRefLuminance);
-    setUniform1f(PROGRAM, "dstRefLuminance", settings.dstRefLuminance);
     setUniform1f(PROGRAM, "maxLuminance", settings.maxLuminance);
     setUniform1f(PROGRAM, "dstMaxLuminance", settings.dstMaxLuminance);
     setUniform4f(PROGRAM, "eetfParams", settings.eetfParams);

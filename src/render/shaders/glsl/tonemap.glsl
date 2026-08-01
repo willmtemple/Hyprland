@@ -86,7 +86,7 @@ float eetf(float pq, vec4 params) {
     return e3 * span + params[0];
 }
 
-vec4 tonemap(vec4 color, mat3 dstXYZ, float maxLuminance, float dstMaxLuminance, float dstRefLuminance, float srcRefLuminance, vec4 eetfParams, int tonemapMode) {
+vec4 tonemap(vec4 color, mat3 dstXYZ, float maxLuminance, float dstMaxLuminance, vec4 eetfParams, int tonemapMode) {
     // The source already fits inside the display's range, so there is nothing to compress and
     // nothing to bound: no pixel can exceed a peak the content itself does not reach.
     if (maxLuminance < dstMaxLuminance * 1.01)

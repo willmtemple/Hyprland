@@ -487,11 +487,6 @@ static RGBAColor saturate(RGBAColor color, std::array<std::array<double, 3>, 3> 
     return color;
 }
 
-static RGBAColor tonemap(RGBAColor color, std::array<std::array<double, 3>, 3> dstXYZ, float maxLuminance, float dstMaxLuminance, float dstRefLuminance, float srcRefLuminance) {
-    // TODO source color is expected to be in sRGB colorspace and tonemapping shouldn't be needed
-    return color;
-}
-
 RGBAColor NColorManagement::convertColor(RGBAColor color, PImageDescription srcDesc, PImageDescription dstDesc) {
     const auto settings =
         g_pHyprRenderer->getCMSettings(srcDesc, dstDesc, nullptr, true, g_pHyprRenderer->m_renderData.pMonitor ? g_pHyprRenderer->m_renderData.pMonitor->m_sdrMinLuminance : -1,
@@ -511,8 +506,8 @@ RGBAColor NColorManagement::convertColor(RGBAColor color, PImageDescription srcD
         if (srcDesc->value().transferFunction != CM_TRANSFER_FUNCTION_LINEAR)
             color = toNit(color, settings.srcTFRange);
         color *= color.c.a;
-        if (settings.needsTonemap)
-            color = tonemap(color, settings.dstPrimaries2XYZ, settings.maxLuminance, settings.dstMaxLuminance, settings.dstRefLuminance, settings.srcRefLuminance);
+        // No CPU tone mapping: this path serves colours already inside the destination's range.
+        // The GPU path is authoritative for anything that needs the curve.
 
         color = fromLinearNit(color, dstDesc->value().transferFunction, settings.dstTFRange);
         if (settings.needsSDRmod) {

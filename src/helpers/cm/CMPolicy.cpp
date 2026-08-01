@@ -219,8 +219,6 @@ SCMSettings NColorManagement::computeCMSettings(const SCMPolicyInputs& inputs) {
         .targetTF        = DST.transferFunction,
         .srcTFRange      = {.min = SRC.getTFMinLuminance(SDR_MIN), .max = SRC.getTFMaxLuminance(SDR_MAX)},
         .dstTFRange      = {.min = DST.getTFMinLuminance(SDR_MIN), .max = DST.getTFMaxLuminance(SDR_MAX)},
-        .srcRefLuminance = SRC.luminances.reference,
-        .dstRefLuminance = DST.luminances.reference,
         .convertMatrix   = matrix.mat(),
 
         .needsTonemap     = inputs.tonemapMode != 0 && NEEDS_TONEMAP,

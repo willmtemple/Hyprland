@@ -7,7 +7,6 @@
 uniform vec2  srcTFRange;
 uniform vec2  dstTFRange;
 
-uniform float srcRefLuminance;
 uniform mat3  convertMatrix;
 
 #if USE_ICC
@@ -35,6 +34,5 @@ uniform float mirrorGamutKnee; // where gamut compression starts for the capture
 uniform vec4  eetfParams; // srcBlack, srcPeak, dstBlack, dstPeak - all PQ code values
 uniform float maxLuminance;
 uniform float dstMaxLuminance;
-uniform float dstRefLuminance;
 uniform int tonemapMode;
 #endif

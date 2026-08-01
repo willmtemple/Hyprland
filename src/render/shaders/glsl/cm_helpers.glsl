@@ -220,13 +220,13 @@ vec4
                       ,
                       highp sampler3D iccLut3D, float iccLutSize
 #else
-#if USE_TONEMAP || USE_SDR_MOD || USE_MIRROR
+#if USE_TONEMAP || USE_SDR_MOD
                        ,
                        mat3 dstxyz
 #endif
 #if USE_TONEMAP
                        ,
-                       float maxLuminance, float dstMaxLuminance, float dstRefLuminance, float srcRefLuminance, vec4 eetfParams, int tonemapMode
+                       float maxLuminance, float dstMaxLuminance, vec4 eetfParams, int tonemapMode
 #endif
 #if USE_SDR_MOD
                        ,
@@ -266,7 +266,7 @@ vec4
     // brightness or saturation change at all: against PQ, a factor of two on the code value is
     // roughly a factor of sixty on the light.
 #if USE_TONEMAP
-    pixColor = tonemap(pixColor, dstxyz, maxLuminance, dstMaxLuminance, dstRefLuminance, srcRefLuminance, eetfParams, tonemapMode);
+    pixColor = tonemap(pixColor, dstxyz, maxLuminance, dstMaxLuminance, eetfParams, tonemapMode);
 #endif
 
 #if USE_MIRROR

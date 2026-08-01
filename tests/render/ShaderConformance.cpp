@@ -66,8 +66,6 @@ namespace {
         s.dstTFRange         = {0.F, 80.F};
         s.convertMatrix      = BT2020_TO_BT709;
         s.targetPrimariesXYZ = BT709_TO_XYZ;
-        s.srcRefLuminance    = 203.F;
-        s.dstRefLuminance    = 203.F;
         s.maxLuminance       = srcPeakNits;
         s.dstMaxLuminance    = dstPeakNits;
         s.tonemapMode        = 1;
@@ -382,6 +380,10 @@ TEST_F(ShaderConformance, tonemapPreservesWideGamutPrimaries) {
 TEST_F(ShaderConformance, tonemapIsAlphaInvariant) {
     auto                      settings = hdrSurfaceToWorkBuffer(4000.F, 427.F);
 
+    // Scaling a PQ code by a linear factor is normally the B1 error (SURPRISES.md). It is
+    // legitimate here and only here: this test compares the pipeline against itself on the
+    // identical input, so the input needs to be *some* non-grey colour and its physical
+    // meaning never enters the claim.
     const float               LEVEL  = pqFromNits(1000.0);
     const std::vector<SPixel> INPUTS = {{.r = LEVEL, .g = LEVEL * 0.6F, .b = LEVEL * 0.3F, .a = 1.F}};
 

@@ -51,13 +51,13 @@ void main() {
                   ,
                   iccLut3D, iccLutSize
 #else
-#if USE_TONEMAP || USE_SDR_MOD || USE_MIRROR
+#if USE_TONEMAP || USE_SDR_MOD
                   ,
                   targetPrimariesXYZ
 #endif
 #if USE_TONEMAP
                   ,
-                  maxLuminance, dstMaxLuminance, dstRefLuminance, srcRefLuminance, eetfParams, tonemapMode
+                  maxLuminance, dstMaxLuminance, eetfParams, tonemapMode
 #endif
 #if USE_SDR_MOD
                   ,

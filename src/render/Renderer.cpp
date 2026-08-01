@@ -2279,6 +2279,24 @@ static hdr_output_metadata       createHDRMetadata(SImageDescription settings, P
     };
 }
 
+// Field-wise: sizeof(hdr_output_metadata) includes two padding bytes whose values the
+// standard leaves unspecified, and a memcmp over them can spuriously differ - the cost of a
+// false mismatch is a fresh KMS blob and a dirtied atomic state every commit.
+static bool hdrMetadataEqual(const hdr_output_metadata& a, const hdr_output_metadata& b) {
+    if (a.metadata_type != b.metadata_type)
+        return false;
+    const auto& x = a.hdmi_metadata_type1;
+    const auto& y = b.hdmi_metadata_type1;
+    if (x.eotf != y.eotf || x.metadata_type != y.metadata_type)
+        return false;
+    for (int i = 0; i < 3; ++i) {
+        if (x.display_primaries[i].x != y.display_primaries[i].x || x.display_primaries[i].y != y.display_primaries[i].y)
+            return false;
+    }
+    return x.white_point.x == y.white_point.x && x.white_point.y == y.white_point.y && x.max_display_mastering_luminance == y.max_display_mastering_luminance &&
+        x.min_display_mastering_luminance == y.min_display_mastering_luminance && x.max_cll == y.max_cll && x.max_fall == y.max_fall;
+}
+
 void IHyprRenderer::handleFullscreenSettings(PHLMONITOR pMonitor) {
     static auto PCT        = CConfigValue<Config::INTEGER>("render:send_content_type");
     static auto PAUTOHDR   = CConfigValue<Config::INTEGER>("render:cm_auto_hdr");
@@ -2355,7 +2373,7 @@ void IHyprRenderer::handleFullscreenSettings(PHLMONITOR pMonitor) {
             // running with whatever metadata it was handed when HDR was first turned on, so
             // those options silently did nothing until the next HDR on/off cycle.
             const auto WANTED = wantHDR ? createHDRMetadata(pMonitor->m_imageDescription->value(), pMonitor) : NO_HDR_METADATA;
-            if (ENTERING_OR_LEAVING || std::memcmp(&WANTED, &pMonitor->m_output->state->state().hdrMetadata, sizeof(WANTED)) != 0) {
+            if (ENTERING_OR_LEAVING || !hdrMetadataEqual(WANTED, pMonitor->m_output->state->state().hdrMetadata)) {
                 Log::logger->log(Log::INFO, wantHDR ? "[CM] Updating HDR metadata from monitor" : "[CM] Restoring SDR mode");
                 pMonitor->m_output->state->setHDRMetadata(WANTED);
             }
@@ -2447,10 +2465,8 @@ void IHyprRenderer::handleFullscreenSettings(PHLMONITOR pMonitor) {
         // This runs on every commit, so the caveats are compared as four flags and the sentence is
         // only built when they change. Leaving the shader route forgets them, so plugging night
         // light back in says it again.
-        static std::unordered_map<std::string, uint8_t> lastSaid;
-
         if (!SHADER_ROUTE)
-            lastSaid.erase(pMonitor->m_name);
+            pMonitor->m_saidCTMCaveats = 0;
         else {
             static auto                         PDIRECTSCANOUT = CConfigValue<Config::INTEGER>("render:direct_scanout");
             static auto                         PSCREENSHADER  = CConfigValue<std::string>("decoration:screen_shader");
@@ -2465,8 +2481,8 @@ void IHyprRenderer::handleFullscreenSettings(PHLMONITOR pMonitor) {
 
             const uint8_t KEY = sc<uint8_t>(1 | (CAVEATS.scanout << 1) | (CAVEATS.hardwareCursor ? 8 : 0) | (CAVEATS.screenShader ? 16 : 0));
 
-            if (auto& said = lastSaid[pMonitor->m_name]; said != KEY) {
-                said = KEY;
+            if (pMonitor->m_saidCTMCaveats != KEY) {
+                pMonitor->m_saidCTMCaveats = KEY;
                 if (const auto TEXT = Render::GL::describeShaderCTMCaveats(CAVEATS); !TEXT.empty())
                     Log::logger->log(Log::WARN, "[CM] {}: a client colour matrix is applied by the compositor instead of the connector, so {}", pMonitor->m_name, TEXT);
             }

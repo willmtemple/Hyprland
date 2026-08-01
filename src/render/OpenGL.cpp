@@ -1280,8 +1280,6 @@ void CHyprOpenGLImpl::passCMUniforms(WP<CShader> shader, const NColorManagement:
     shader->setUniformInt(SHADER_TARGET_TF, settings.targetTF);
     shader->setUniformFloat2(SHADER_SRC_TF_RANGE, settings.srcTFRange.min, settings.srcTFRange.max);
     shader->setUniformFloat2(SHADER_DST_TF_RANGE, settings.dstTFRange.min, settings.dstTFRange.max);
-    shader->setUniformFloat(SHADER_SRC_REF_LUMINANCE, settings.srcRefLuminance);
-    shader->setUniformFloat(SHADER_DST_REF_LUMINANCE, settings.dstRefLuminance);
     shader->setUniformFloat(SHADER_MAX_LUMINANCE, settings.maxLuminance);
     shader->setUniformFloat4(SHADER_EETF_PARAMS, settings.eetfParams[0], settings.eetfParams[1], settings.eetfParams[2], settings.eetfParams[3]);
     shader->setUniformFloat2(SHADER_MIRROR_ANCHOR, settings.mirrorAnchor[0], settings.mirrorAnchor[1]);
@@ -1443,7 +1441,12 @@ WP<CShader> CHyprOpenGLImpl::renderToFBInternal(SP<ITexture> tex, const STexture
         case TEXTURE_RGBX: shaderFeatures &= ~SH_FEAT_RGBA; break;
 
         // TODO set correct features
-        case TEXTURE_EXTERNAL: shader = getShaderVariant(SH_FRAG_EXT, SH_FEAT_ROUNDING | SH_FEAT_DISCARD | SH_FEAT_TINT | globalFeatures()); break; // might be unused
+        case TEXTURE_EXTERNAL:
+            // ext.frag declares no second colour output, so the mirror feature must not reach
+            // it: with an MRT framebuffer bound it would leave attachment 1 undefined wherever
+            // an external texture draws.
+            shader = getShaderVariant(SH_FRAG_EXT, (SH_FEAT_ROUNDING | SH_FEAT_DISCARD | SH_FEAT_TINT | globalFeatures()) & ~sc<uint32_t>(SH_FEAT_MIRROR));
+            break;
         default: RASSERT(false, "tex->m_iTarget unsupported!");
     }
 

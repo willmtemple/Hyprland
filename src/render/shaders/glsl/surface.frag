@@ -53,7 +53,7 @@ uniform int   motionSamples;
 uniform int sourceTF; // eTransferFunction
 uniform int targetTF; // eTransferFunction
 
-#if USE_TONEMAP || USE_SDR_MOD || USE_MIRROR
+#if USE_TONEMAP || USE_SDR_MOD
 uniform mat3 targetPrimariesXYZ;
 #else
 const mat3 targetPrimariesXYZ = mat3(0.0);
@@ -102,13 +102,13 @@ void main() {
                           ,
                           iccLut3D, iccLutSize
 #else
-#if USE_TONEMAP || USE_SDR_MOD || USE_MIRROR
+#if USE_TONEMAP || USE_SDR_MOD
                           ,
                           targetPrimariesXYZ
 #endif
 #if USE_TONEMAP
                           ,
-                          maxLuminance, dstMaxLuminance, dstRefLuminance, srcRefLuminance, eetfParams, tonemapMode
+                          maxLuminance, dstMaxLuminance, eetfParams, tonemapMode
 #endif
 #if USE_SDR_MOD
                           ,

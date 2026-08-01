@@ -2821,10 +2821,15 @@ bool CMonitor::needsUnmodifiedCopy() {
     // TODO handle some FP16 cases (the mods path's TF precondition, unchanged)
     const bool HDR_TF = m_imageDescription->value().transferFunction == CM_TRANSFER_FUNCTION_ST2084_PQ || m_imageDescription->value().transferFunction == CM_TRANSFER_FUNCTION_HLG;
 
+    // needsACopyFB() walks the screenshare session list behind a shared_ptr lock, and this
+    // runs at every shader-variant selection. Nothing about it can matter unless one of the
+    // cheap conditions holds, so it is only computed when one does.
+    const bool CAPTURE_COULD_MATTER = *PKEEP == 1 || HAS_HEADROOM || (HAS_MODS && HDR_TF);
+
     return Render::GL::mirrorRidesTheFrame({
         .forcedOn        = *PKEEP == 1,
         .eagerMode       = *PKEEP == 2,
-        .captureActive   = needsACopyFB(),
+        .captureActive   = CAPTURE_COULD_MATTER && needsACopyFB(),
         .captureHeadroom = HAS_HEADROOM,
         .sdrModsActive   = HAS_MODS,
         .hdrTransfer     = HDR_TF,
